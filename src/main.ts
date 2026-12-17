@@ -29,6 +29,10 @@ import {
   nearMisses,
   nearestEdge,
   recycleTraffic,
+  type Home,
+  type Signals,
+  findHome,
+  buildSignals,
   spawnTraffic,
   startPose,
   stepTraffic,
@@ -45,8 +49,11 @@ import {
   FUEL_PRICE,
   JERRYCAN,
   LICENCES,
+  DOCS,
   STORY,
   TIRED,
+  cannotGetDoc,
+  getDoc,
   addMoney,
   advanceStory,
   beatenToIt,
@@ -79,6 +86,8 @@ import {
   buildCar,
   buildCity,
   buildMarker,
+  buildHomeSign,
+  buildSignalLights,
   buildStations,
   pickStations,
   type Station,
@@ -100,8 +109,8 @@ interface Save {
   pos: Bike | null;
 }
 
-// v3: life story from a bicycle (energy, rent, scarce orders). Older saves start a fresh career.
-const SAVE_KEY = 'boda-dash:nairobi:v3';
+// v4: Nairobi & Kiambu map, a mabati home in Mathare, papers and gear. Older saves start a fresh career.
+const SAVE_KEY = 'boda-dash:nairobi:v4';
 const touchDevice = window.matchMedia('(pointer: coarse)').matches;
 const DEFAULT_SETTINGS: Settings = { camera: 'chase', quality: touchDevice ? 'low' : 'high', showFps: false, sound: true };
 
@@ -110,7 +119,7 @@ function loadSave(): Save {
     const raw = JSON.parse(localStorage.getItem(SAVE_KEY) ?? 'null') as Partial<Save> | null;
     if (raw?.career) {
       const fresh = newCareer();
-      const career: Career = { ...fresh, ...raw.career, upgrades: { ...fresh.upgrades, ...raw.career.upgrades }, fuel: { ...fresh.fuel, ...raw.career.fuel } };
+      const career: Career = { ...fresh, ...raw.career, upgrades: { ...fresh.upgrades, ...raw.career.upgrades }, fuel: { ...fresh.fuel, ...raw.career.fuel }, docs: raw.career.docs ?? [] };
       for (const id of Object.keys(career.upgrades) as VehicleId[]) career.upgrades[id] = { ...NO_UPGRADES, ...career.upgrades[id] };
       return { career, settings: { ...DEFAULT_SETTINGS, ...raw.settings }, time: Number(raw.time) || 0, pos: raw.pos ?? null };
     }
@@ -226,6 +235,9 @@ const hud = {
   nitro: $('nitro-fill'),
   fuel: $('hud-fuel'),
   fuelIcon: $('fuel-icon'),
+  pump: $('pump'),
+  pumpTitle: $('pump-title'),
+  pumpFill: $('pump-fill'),
   nitroLabel: $('nitro-label'),
   fuelFill: $('fuel-fill'),
   fuelText: $('fuel-text'),
@@ -350,15 +362,22 @@ async function load(): Promise<void> {
     mark = performance.now();
   };
   await step(10, 'Downloading the Nairobi street map…');
-  const res = await fetch(`${import.meta.env.BASE_URL}maps/nairobi-cbd.json`);
+  const res = await fetch(`${import.meta.env.BASE_URL}maps/nairobi-kiambu.json`);
   const data = (await res.json()) as MapData;
   await step(35, 'Building the road network…');
   world = buildWorld(data);
-  await step(55, 'Raising 1,500 buildings…');
+  await step(55, `Raising ${world.buildings.length.toLocaleString()} buildings…`);
   cityView = buildCity(world, settings.quality);
   scene.add(cityView.group);
-  stations = pickStations(world, 6);
+  // Many forecourts in town, fewer out along the highways.
+  const town = (p: { x: number; z: number }) => Math.hypot(p.x, p.z) < 7000;
+  stations = [...pickStations(world, 16, town, 99), ...pickStations(world, 24, (p) => !town(p), 7)];
   stationView = buildStations(stations, FUEL_PRICE.petrol, FUEL_PRICE.diesel);
+  home = findHome(world);
+  if (home) scene.add(buildHomeSign(home.house, home.door));
+  signals = buildSignals(world);
+  signalView = buildSignalLights(world, signals);
+  scene.add(signalView.group);
   scene.add(stationView.group);
   await step(75, 'Drawing the map…');
   mapImage = new MapImage(world);
@@ -478,8 +497,8 @@ let wheelSteer = 0;
 const dial = $('dial') as unknown as HTMLCanvasElement;
 const dialCtx = dial.getContext('2d')!;
 let dialKey = '';
-function drawDial(kmh: number, top: number, nitroFrac: number, boost: boolean): void {
-  const key = `${Math.round(kmh)}|${top}|${Math.round(nitroFrac * 40)}|${boost}`;
+function drawDial(kmh: number, top: number, nitroFrac: number, boost: boolean, fuelFrac: number | null): void {
+  const key = `${Math.round(kmh)}|${top}|${Math.round(nitroFrac * 40)}|${boost}|${fuelFrac === null ? '-' : Math.round(fuelFrac * 60)}`;
   if (key === dialKey) return;
   dialKey = key;
   const g = dialCtx;
@@ -531,6 +550,29 @@ function drawDial(kmh: number, top: number, nitroFrac: number, boost: boolean): 
   g.beginPath();
   g.arc(c, c, r * 0.62, Math.PI * 0.7 - Math.PI * 0.4 * nitroFrac, Math.PI * 0.7);
   g.stroke();
+  // Fuel gauge, E to F, inside the dial like a real dashboard.
+  if (fuelFrac !== null) {
+    const f0 = Math.PI * 1.2;
+    const f1 = Math.PI * 1.8;
+    const fr = r * 0.42;
+    const fy = c + r * 0.12;
+    g.strokeStyle = 'rgba(255,255,255,0.18)';
+    g.lineWidth = s * 0.03;
+    g.beginPath();
+    g.arc(c, fy, fr, f0, f1);
+    g.stroke();
+    g.strokeStyle = fuelFrac < 0.15 ? '#ff4d4d' : '#ffb800';
+    g.beginPath();
+    g.arc(c, fy, fr, f0, f0 + (f1 - f0) * Math.max(0, Math.min(1, fuelFrac)));
+    g.stroke();
+    g.fillStyle = 'rgba(255,255,255,0.75)';
+    g.font = `700 ${s * 0.045}px system-ui, sans-serif`;
+    g.textAlign = 'center';
+    g.fillText('E', c + Math.cos(f0) * (fr + s * 0.06), fy + Math.sin(f0) * (fr + s * 0.04));
+    g.fillText('F', c + Math.cos(f1) * (fr + s * 0.06), fy + Math.sin(f1) * (fr + s * 0.04));
+    g.font = `${s * 0.05}px system-ui, sans-serif`;
+    g.fillText('⛽', c, fy - fr + s * 0.09);
+  }
   // Needle.
   const a = at(kmh);
   g.strokeStyle = '#ff3d6e';
@@ -574,7 +616,7 @@ const phone = new Phone(
   () => ({ career, offers, job, player, time: gameTime, settings, map: mapImage, test, nearStation: stationHere()?.brand ?? null, stations }),
   {
     accept(offer) {
-      const why = test ? 'Finish your driving test first' : job ? 'Finish your current job first' : cannotTake(offer, career.vehicle);
+      const why = test ? 'Finish your driving test first' : job ? 'Finish your current job first' : cannotTake(offer, career.vehicle, career.docs);
       if (why) return toast(why, 'bad');
       if (beatenToIt(offer, rating(career), rng)) {
         offers = offers.filter((o) => o.id !== offer.id);
@@ -635,6 +677,14 @@ const phone = new Phone(
       endTest();
       toast('Test abandoned. The fee is not refunded.', 'bad');
     },
+    getDoc(id) {
+      const why = cannotGetDoc(career, id);
+      if (why) return toast(why, 'bad');
+      career = getDoc(career, id, gameTime)!;
+      sound.cash();
+      toast(`✓ ${DOCS[id].name}`, 'good');
+      persist();
+    },
     eat(food) {
       const next = eat(career, food, gameTime);
       if (!next) return toast(career.energy >= 100 ? 'You are full' : 'Not enough money', 'bad');
@@ -644,20 +694,7 @@ const phone = new Phone(
       persist();
     },
     refuel(litres) {
-      if (VEHICLES[career.vehicle].tank === 0) return toast('A bicycle runs on chai, not petrol', 'bad');
-      const at = stationHere();
-      if (!at) return toast('Stop at a petrol station first', 'bad');
-      const v = VEHICLES[career.vehicle];
-      const price = FUEL_PRICE[v.fuel];
-      const l = Math.min(v.tank - career.fuel[career.vehicle], litres, Math.floor((career.wallet / price) * 10) / 10);
-      if (l <= 0.05) return toast(career.wallet < price ? 'Not enough money' : 'Tank is full', 'bad');
-      const cost = Math.round(l * price);
-      career = addMoney(career, -cost, `${at.brand}: ${l.toFixed(1)} L ${v.fuel}`, gameTime);
-      career = { ...career, fuel: { ...career.fuel, [career.vehicle]: career.fuel[career.vehicle] + l } };
-      fuelWarned = false;
-      sound.cash();
-      toast(`+${l.toFixed(1)} L · KSh ${cost.toLocaleString()}`, 'good');
-      persist();
+      refuel(litres);
     },
     callJerrycan() {
       const v = VEHICLES[career.vehicle];
@@ -751,9 +788,16 @@ document.querySelector('[data-title]')!.addEventListener('click', () => {
 $('phone-btn').addEventListener('click', () => togglePhone());
 $('cam-btn').addEventListener('click', toggleCamera);
 $('horn-btn').addEventListener('click', () => sound.horn());
+document.querySelectorAll<HTMLButtonElement>('[data-pump]').forEach((b) => b.addEventListener('click', () => refuel(Number(b.dataset.pump))));
 $('pause-btn').addEventListener('click', togglePause);
 
 function play(): void {
+  // On phones: fill the screen and turn to landscape (either way round), like a console game.
+  if (touchDevice && !document.fullscreenElement) {
+    document.documentElement.requestFullscreen?.({ navigationUI: 'hide' })
+      .then(() => (screen.orientation as ScreenOrientation & { lock?: (o: string) => Promise<void> }).lock?.('landscape'))
+      .catch(() => undefined);
+  }
   sound.start();
   sound.setMuted(!settings.sound);
   sound.click();
@@ -788,7 +832,7 @@ function refreshJobs(): void {
   const res = refreshOffers(offers, rng, world.spots, player, gameTime, career.vehicle, () => offerId++, rating(career), career.trips);
   offers = res.offers;
   if (job || mode !== 'playing') return;
-  const mine = res.added.filter((o) => !before.has(o.id) && !cannotTake(o, career.vehicle));
+  const mine = res.added.filter((o) => !before.has(o.id) && !cannotTake(o, career.vehicle, career.docs));
   if (mine.length) {
     const o = mine[0];
     const app = APP_NAMES[o.type];
@@ -800,6 +844,10 @@ function refreshJobs(): void {
 // ---------- Fuel, days, loans and driving tests ----------
 
 let stations: Station[] = [];
+let signals: Signals | null = null;
+let home: Home | null = null;
+let signalView: { group: THREE.Group; update(): void } | null = null;
+let hootTimer = 3;
 let stationView: { group: THREE.Group; setNight(n: number): void } | null = null;
 let test: DrivingTest | null = null;
 let driving: VehicleId = career.vehicle; // differs from career.vehicle during a driving test
@@ -852,9 +900,30 @@ function handleStory(): void {
   persist();
 }
 
+function refuel(litres: number): void {
+  if (VEHICLES[career.vehicle].tank === 0) return toast('A bicycle runs on chai, not petrol', 'bad');
+  const at = stationHere();
+  if (!at) return toast('Stop at a petrol station first', 'bad');
+  const v = VEHICLES[career.vehicle];
+  const price = FUEL_PRICE[v.fuel];
+  const l = Math.min(v.tank - career.fuel[career.vehicle], litres, Math.floor((career.wallet / price) * 10) / 10);
+  if (l <= 0.05) return toast(career.wallet < price ? 'Not enough money' : 'Tank is full', 'bad');
+  const cost = Math.round(l * price);
+  career = addMoney(career, -cost, `${at.brand}: ${l.toFixed(1)} L ${v.fuel}`, gameTime);
+  career = { ...career, fuel: { ...career.fuel, [career.vehicle]: career.fuel[career.vehicle] + l } };
+  fuelWarned = false;
+  sound.cash();
+  toast(`+${l.toFixed(1)} L · KSh ${cost.toLocaleString()}`, 'good');
+  persist();
+}
+
+function atHome(): boolean {
+  return !!home && distance(player, home.door) < 60;
+}
+
 function handleDays(): void {
   handleStory();
-  const res = settleDays(career, gameTime);
+  const res = settleDays(career, gameTime, atHome());
   if (res.career === career || !res.events.length) {
     career = res.career;
     return;
@@ -957,10 +1026,12 @@ function updateHud(dt: number): void {
   hud.clock.textContent = clockText(gameTime);
   hud.stars.textContent = rating(career).toFixed(1);
   const stats = drivingStats();
-  drawDial(Math.abs(player.speed) * 3.6, Math.ceil((stats.maxSpeed * 3.6 * 1.25) / 20) * 20, nitro, boosting);
+  const tankSize = VEHICLES[career.vehicle].tank;
+  drawDial(Math.abs(player.speed) * 3.6, Math.ceil((stats.maxSpeed * 3.6 * 1.25) / 20) * 20, nitro, boosting, test ? 1 : tankSize > 0 ? career.fuel[career.vehicle] / tankSize : null);
   hud.nitro.style.width = `${nitro * 100}%`;
   const tank = VEHICLES[career.vehicle].tank;
   const litres = career.fuel[career.vehicle];
+  hud.fuel.hidden = !!test || tank > 0; // fuel lives in the dial; the bar shows a cyclist's energy
   if (!test && tank === 0) {
     // Bicycle: show the rider's energy instead of fuel.
     hud.fuelIcon.textContent = '💪';
@@ -1023,7 +1094,16 @@ function finishHud(dt: number): void {
   if (streetTimer <= 0) {
     streetTimer = 0.5;
     const at = stationHere();
-    hud.street.textContent = at ? `⛽ ${at.brand} · open Mafuta to fill up` : nearestEdge(world, player, 20)?.edge.name ?? '';
+    hud.street.textContent = at ? `⛽ ${at.brand} station` : nearestEdge(world, player, 20)?.edge.name ?? '';
+    const v = VEHICLES[career.vehicle];
+    const show = !!at && v.tank > 0 && !test;
+    hud.pump.hidden = !show;
+    if (show) {
+      const price = FUEL_PRICE[v.fuel];
+      const space = Math.max(0, v.tank - career.fuel[career.vehicle]);
+      hud.pumpTitle.textContent = `${at!.brand} · ${v.fuel} KSh ${price.toFixed(2)}/L`;
+      hud.pumpFill.textContent = space < 0.1 ? 'Tank full' : `Fill up · KSh ${Math.round(space * price).toLocaleString()}`;
+    }
   }
 }
 
@@ -1197,11 +1277,21 @@ function frame(now: number): void {
     phone.refresh();
   }
 
-  stepTraffic(cars, world, player, spec.radius, trafficRng, dt);
+  if (signals && signalView) {
+    signals.time += dt;
+    signalView.update();
+  }
+  stepTraffic(cars, world, player, spec.radius, trafficRng, dt, signals ?? undefined);
+  hootTimer -= dt;
+  if (hootTimer <= 0 && mode === 'playing' && cars.some((c) => c.waiting && c.speed < 0.5 && distance(c, player) < 14)) {
+    hootTimer = 4 + Math.random() * 4;
+    sound.horn(); // a matatu driver behind you loses patience
+  }
   recycleTimer -= dt;
   if (recycleTimer <= 0) {
     recycleTimer = 1;
     recycleTraffic(cars, world, player, trafficRng, 420);
+    cityView?.update(player);
   }
 
   // Traffic models follow the simulation, easing round corners.

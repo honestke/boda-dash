@@ -1199,6 +1199,38 @@ button.secondary {
 .hud-fuel div { width: 90px; height: 6px; border-radius: 3px; background: rgba(255, 255, 255, 0.2); overflow: hidden; }
 .hud-fuel i { display: block; height: 100%; background: #ffb400; }
 .hud-fuel.low i { background: #ff3d4d; }
+.hud-fuel[hidden], .pump[hidden] { display: none; }
+
+/* Pump panel: shown while stopped at a petrol station. */
+.pump {
+  position: absolute;
+  left: 50%;
+  top: calc(70px + var(--safe-top, 0px));
+  transform: translateX(-50%);
+  white-space: nowrap;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 14px;
+  border-radius: 14px;
+  background: rgba(12, 12, 16, 0.78);
+  color: #fff;
+  font: 600 14px system-ui, sans-serif;
+  pointer-events: auto;
+  z-index: 5;
+}
+.pump div { display: flex; gap: 8px; }
+.pump button {
+  border: 0;
+  border-radius: 10px;
+  padding: 10px 14px;
+  background: #e2231a;
+  color: #fff;
+  font: 700 14px system-ui, sans-serif;
+  cursor: pointer;
+}
+.pump button:last-child { background: #ffb800; color: #111; }
 
 /* Phones in landscape: keep the dial clear of the pedals and the pop-ups. */
 @media (pointer: coarse) {
@@ -1228,3 +1260,24 @@ button.secondary {
     font-size: 12px;
   }
 }
+
+/* Portrait phones: ask to turn sideways (the Android app is locked to landscape already). */
+.rotate { display: none; }
+@media (pointer: coarse) and (orientation: portrait) {
+  .rotate {
+    position: fixed;
+    inset: 0;
+    z-index: 100;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 12px;
+    background: #0b0f1e;
+    color: #fff;
+    font: 600 18px system-ui, sans-serif;
+    text-align: center;
+  }
+  .rotate div { font-size: 64px; animation: turn 1.6s ease-in-out infinite; }
+}
+@keyframes turn { 0%, 30% { transform: rotate(0); } 60%, 100% { transform: rotate(-90deg); } }

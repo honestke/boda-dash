@@ -30,7 +30,7 @@ export interface MapData {
     c?: 1; // part of the main connected network
     p: [number, number][];
   }[];
-  buildings: { h: number; m?: number; c?: string; r?: string; n?: string; p: [number, number][] }[];
+  buildings: { h: number; m?: number; c?: string; r?: string; n?: string; s?: 1; p: [number, number][] }[]; // s: mabati house
   parks: { p: [number, number][] }[];
 }
 
@@ -57,6 +57,7 @@ export interface Building {
   colour?: string;
   roof?: string;
   name?: string;
+  style?: 'mabati'; // one-storey iron-sheet house
   minX: number;
   maxX: number;
   minZ: number;
@@ -154,6 +155,7 @@ export function buildWorld(data: MapData): World {
       colour: b.c,
       roof: b.r,
       name: b.n,
+      style: b.s ? 'mabati' : undefined,
       minX: Math.min(...xs),
       maxX: Math.max(...xs),
       minZ: Math.min(...zs),
@@ -300,10 +302,98 @@ export function nearestEdge(world: World, p: Vec2, range = 25): { edge: Edge; di
   return best;
 }
 
+/** Road segments with any part within `r` metres (by bounding box) of a point. */
+export function edgesNear(world: World, p: Vec2, r: number): Edge[] {
+  return [...queryGrid(world.edgeGrid, p.x - r, p.z - r, p.x + r, p.z + r)].map((id) => world.edges[id]);
+}
+
+/** The building whose footprint contains `p` (with a margin in metres), if any. */
+export function buildingAt(world: World, p: Vec2, margin = 0): Building | null {
+  for (const id of queryGrid(world.grid, p.x - margin, p.z - margin, p.x + margin, p.z + margin)) {
+    const b = world.buildings[id];
+    if (p.x < b.minX - margin || p.x > b.maxX + margin || p.z < b.minZ - margin || p.z > b.maxZ + margin) continue;
+    if (pointInPolygon(p, b.pts)) return b;
+  }
+  return null;
+}
+
+/** Distance from a point to the edge of the nearest road surface; negative when on a road. */
+export function roadClearance(world: World, p: Vec2, range = 30): number {
+  const ids = queryGrid(world.edgeGrid, p.x - range, p.z - range, p.x + range, p.z + range);
+  let best = range;
+  for (const id of ids) {
+    const e = world.edges[id];
+    if (e.kind === 'footway') continue;
+    for (let i = 1; i < e.pts.length; i++) {
+      const d = distance(p, closestOnSegment(p, e.pts[i - 1], e.pts[i])) - e.width / 2;
+      if (d < best) best = d;
+    }
+  }
+  return best;
+}
+
 /** True when a point sits on the road surface. */
 export function onRoad(world: World, p: Vec2): boolean {
   const n = nearestEdge(world, p, 15);
   return !!n && n.dist <= n.edge.width / 2;
+}
+
+// ---------- Traffic lights ----------
+
+/** Lights at busy junctions: roads into a junction are split into two groups that take turns. */
+export interface Signals {
+  nodes: Map<number, Map<number, 0 | 1>>; // node -> edge id -> phase group
+  cycle: number; // seconds for a full cycle
+  time: number;
+}
+
+export function buildSignals(world: World): Signals {
+  const nodes = new Map<number, Map<number, 0 | 1>>();
+  world.nodes.forEach((_n, i) => {
+    const ids = world.nodeEdges[i];
+    if (ids.length < 3 || !ids.some((id) => world.edges[id].major)) return;
+    if (Math.hypot(world.nodes[i].x, world.nodes[i].z) > 7000) return; // lights in the city, not out on the highways
+    if (ids.some((id) => world.edges[id].length < 25)) return; // skip clusters of short links
+    const groups = new Map<number, 0 | 1>();
+    let ref: number | null = null;
+    for (const id of ids) {
+      const e = world.edges[id];
+      const fromNode = e.a === i;
+      const p0 = fromNode ? e.pts[0] : e.pts[e.pts.length - 1];
+      const p1 = fromNode ? e.pts[1] : e.pts[e.pts.length - 2];
+      let ang = Math.atan2(p1.x - p0.x, p1.z - p0.z);
+      ang = ((ang % Math.PI) + Math.PI) % Math.PI; // direction without sense
+      if (ref === null) ref = ang;
+      const diff = Math.min(Math.abs(ang - ref), Math.PI - Math.abs(ang - ref));
+      groups.set(id, diff < Math.PI / 4 ? 0 : 1);
+    }
+    nodes.set(i, groups);
+  });
+  return { nodes, cycle: 36, time: 0 };
+}
+
+/** 'green', 'amber' or 'red' for traffic entering `node` from edge `edge`. */
+export function signalState(sig: Signals, node: number, edge: number): 'green' | 'amber' | 'red' {
+  const g = sig.nodes.get(node)?.get(edge);
+  if (g === undefined) return 'green';
+  const half = sig.cycle / 2;
+  const t = (sig.time + node * 7.3) % sig.cycle; // junctions are not all in step
+  const mine = g === 0 ? t < half : t >= half;
+  if (!mine) return 'red';
+  return (g === 0 ? half - t : sig.cycle - t) < 4 ? 'amber' : 'green';
+}
+
+/** Metres to the stop line if the light ahead is red or amber, else Infinity. */
+function redAhead(sig: Signals, car: Car, world: World): number {
+  const e = world.edges[car.edge];
+  const node = car.dir === 1 ? e.b : e.a;
+  if (!sig.nodes.has(node)) return Infinity;
+  const left = e.length - car.s - 9; // stop before the junction box
+  if (left < -2 || left > 45) return Infinity;
+  const st = signalState(sig, node, car.edge);
+  if (st === 'green') return Infinity;
+  if (st === 'amber' && left < 6) return Infinity; // too close to stop: go through
+  return Math.max(0, left);
 }
 
 // ---------- Traffic ----------
@@ -332,6 +422,7 @@ export interface Car {
   z: number;
   heading: number;
   stuck: number;
+  waiting?: boolean; // stopped behind the player
   cooldown: number;
   kind: number; // body style for rendering
 }
@@ -349,8 +440,9 @@ function cruiseFor(e: Edge, rng: () => number): number {
   return base * (0.8 + rng() * 0.4);
 }
 
-function weightedEdge(world: World, rng: () => number, filter: (e: Edge) => boolean): Edge | null {
-  const list = world.edges.filter((e) => e.connected && e.length > 15 && filter(e));
+function weightedEdge(world: World, rng: () => number, filter: (e: Edge) => boolean, near?: Vec2, range = 0): Edge | null {
+  const pool = near ? edgesNear(world, near, range) : world.edges;
+  const list = pool.filter((e) => e.connected && e.length > 15 && filter(e));
   if (!list.length) return null;
   const weights = list.map((e) => e.length * (e.major ? 4 : e.kind === 'service' ? 0.2 : 1));
   let r = rng() * weights.reduce((a, b) => a + b, 0);
@@ -389,7 +481,7 @@ export function spawnTraffic(rng: () => number, world: World, count: number, nea
   const cars: Car[] = [];
   let tries = 0;
   while (cars.length < count && tries++ < count * 40) {
-    const e = weightedEdge(world, rng, (x) => distance(x.pts[0], near) < range);
+    const e = weightedEdge(world, rng, (x) => distance(x.pts[0], near) < range, near, range);
     if (!e) break;
     const car = newCar(world, rng, cars.length, e);
     if (distance(car, near) < keepOut) continue;
@@ -408,7 +500,7 @@ export function recycleTraffic(cars: Car[], world: World, player: Vec2, rng: () 
       const e = weightedEdge(world, rng, (x) => {
         const d = distance(x.pts[0], player);
         return d > 160 && d < far - 60;
-      });
+      }, player, far);
       if (!e) break;
       const fresh = newCar(world, rng, car.id, e);
       if (cars.some((c) => c !== car && distance(c, fresh) < CAR.length * 2)) continue;
@@ -461,16 +553,23 @@ export function stepTraffic(
   playerRadius: number,
   rng: () => number,
   dt: number,
+  signals?: Signals,
 ): void {
   for (const car of cars) {
-    let gap = aheadInLane(car, player, CAR.lookAhead, CAR.width / 2 + playerRadius);
+    // The player is never driven through: cars wait (and hoot) for as long as you block them.
+    const playerGap = aheadInLane(car, player, CAR.lookAhead + 4, CAR.width / 2 + playerRadius + 0.3);
+    let gap = Infinity;
     for (const other of cars) {
       if (other === car || Math.abs(other.x - car.x) > CAR.lookAhead || Math.abs(other.z - car.z) > CAR.lookAhead) continue;
       gap = Math.min(gap, aheadInLane(car, other, CAR.lookAhead, CAR.width));
     }
+    const red = signals ? redAhead(signals, car, world) : Infinity;
+    const forPlayer = playerGap < CAR.length / 2 + playerRadius + 2.5;
     const blocked = gap < CAR.length + 1.5;
     car.stuck = blocked ? car.stuck + dt : 0;
-    const target = blocked && car.stuck < CAR.stuckLimit ? 0 : gap < CAR.lookAhead ? car.cruise * 0.5 : car.cruise;
+    car.waiting = forPlayer;
+    let target = forPlayer ? 0 : blocked && car.stuck < CAR.stuckLimit ? 0 : Math.min(gap, playerGap) < CAR.lookAhead ? car.cruise * 0.5 : car.cruise;
+    if (red < Infinity) target = Math.min(target, red < 3 ? 0 : Math.min(car.cruise, red * 0.8));
     if (car.speed < target) car.speed = Math.min(target, car.speed + CAR.accel * dt);
     else car.speed = Math.max(target, car.speed - CAR.brake * dt);
 
@@ -528,7 +627,37 @@ export function nearMisses(v: Bike, cars: Car[], radius = BIKE.radius): number {
 }
 
 /** A good place to start: the middle of a long major road near the map centre, facing along it. */
+/** Mathare, in game metres from the CBD origin: where the story starts, in a mabati house. */
+export const MATHARE = { x: 4480, z: -3300 };
+
+export interface Home {
+  house: Building;
+  door: Vec2; // kerbside, on the road outside
+  heading: number;
+}
+
+/** A one-room mabati house close to `near`, with a road at the door. */
+export function findHome(world: World, near: Vec2 = MATHARE): Home | null {
+  let best: Home | null = null;
+  let bestD = Infinity;
+  for (const b of world.buildings) {
+    if (b.style !== 'mabati') continue;
+    const c = { x: (b.minX + b.maxX) / 2, z: (b.minZ + b.maxZ) / 2 };
+    const d = distance(c, near);
+    if (d >= bestD) continue;
+    const road = nearestEdge(world, c, 22);
+    if (!road || !road.edge.connected || road.edge.kind.startsWith('motorway') || road.edge.kind === 'trunk') continue;
+    const p = pointAt(road.edge, road.s, laneFor(road.edge, 0));
+    if (buildingAt(world, p, 0.5)) continue;
+    bestD = d;
+    best = { house: b, door: { x: p.x, z: p.z }, heading: p.heading };
+  }
+  return best;
+}
+
 export function startPose(world: World): Bike {
+  const home = findHome(world);
+  if (home) return { x: home.door.x, z: home.door.z, heading: home.heading, speed: 0 };
   const centre = { x: (world.bounds.minX + world.bounds.maxX) / 2, z: (world.bounds.minZ + world.bounds.maxZ) / 2 };
   let best: Edge | null = null;
   let bestScore = -Infinity;

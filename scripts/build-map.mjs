@@ -2,6 +2,11 @@
 //
 //   node scripts/build-map.mjs <roads.json> <buildings.json> <out.json> "<name>"
 //
+// Optional environment variables:
+//   ORIGIN=lat,lon               centre of the game's coordinates (default: middle of the data)
+//   INFORMAL=s,w,n,e[;s,w,n,e]   areas of mabati (iron-sheet) housing, e.g. Mathare
+//   CLIP=s,w,n,e                 cut roads that run out of this box
+//
 // roads.json:     Overpass JSON with highway/park ways (`out body; >; out skel qt;`)
 // buildings.json: Overpass JSON with building ways (`out geom qt;`)
 //
@@ -20,16 +25,24 @@ const buildingsOsm = JSON.parse(readFileSync(buildingsPath, 'utf8')).elements;
 
 // ---------- Projection: metres from the centre, x east, z south ----------
 
+const clip = process.env.CLIP?.split(',').map(Number);
 const nodeLatLon = new Map();
-for (const e of roadsOsm) if (e.type === 'node') nodeLatLon.set(e.id, [e.lat, e.lon]);
+for (const e of roadsOsm) {
+  if (e.type !== 'node') continue;
+  if (clip && (e.lat < clip[0] || e.lon < clip[1] || e.lat > clip[2] || e.lon > clip[3])) continue; // outside: dropped
+  nodeLatLon.set(e.id, [e.lat, e.lon]);
+}
 
 let minLat = Infinity, maxLat = -Infinity, minLon = Infinity, maxLon = -Infinity;
 for (const [lat, lon] of nodeLatLon.values()) {
   minLat = Math.min(minLat, lat); maxLat = Math.max(maxLat, lat);
   minLon = Math.min(minLon, lon); maxLon = Math.max(maxLon, lon);
 }
-const lat0 = (minLat + maxLat) / 2;
-const lon0 = (minLon + maxLon) / 2;
+const origin = process.env.ORIGIN?.split(',').map(Number);
+const lat0 = origin ? origin[0] : (minLat + maxLat) / 2;
+const lon0 = origin ? origin[1] : (minLon + maxLon) / 2;
+const informal = (process.env.INFORMAL ?? '').split(';').filter(Boolean).map((b) => b.split(',').map(Number));
+const inInformal = (lat, lon) => informal.some(([s, w, n, e]) => lat >= s && lat <= n && lon >= w && lon <= e);
 const kx = 111320 * Math.cos((lat0 * Math.PI) / 180);
 const kz = 110574;
 const r1 = (v) => Math.round(v * 10) / 10;
@@ -70,8 +83,18 @@ const graphNode = (osmId) => {
 const edges = [];
 for (const w of ways) {
   const t = w.tags;
-  let ids = w.nodes.filter((id) => nodeLatLon.has(id));
-  if (ids.length < 2) continue;
+  // Roads leaving the clip box are cut where they leave; each piece inside is kept.
+  const runs = [];
+  let run = [];
+  for (const id of w.nodes) {
+    if (nodeLatLon.has(id)) run.push(id);
+    else {
+      if (run.length >= 2) runs.push(run);
+      run = [];
+    }
+  }
+  if (run.length >= 2) runs.push(run);
+  for (let ids of runs) {
   let oneway = t.oneway === 'yes' || t.oneway === '1' || t.junction === 'roundabout' || t.highway === 'motorway';
   if (t.oneway === '-1') {
     ids = [...ids].reverse();
@@ -92,6 +115,7 @@ for (const w of ways) {
       }
       start = i;
     }
+  }
   }
 }
 
@@ -156,6 +180,12 @@ for (const w of buildingsOsm) {
   const a = Math.abs(area(p));
   if (a < 12) continue;
   const t = w.tags ?? {};
+  const mid = w.geometry[0];
+  if (inInformal(mid.lat, mid.lon) && !t['building:levels'] && !t.height && a < 250) {
+    // Iron-sheet (mabati) house: one storey, rusty roof.
+    buildings.push({ h: r1(2.6 + hash(w.id) * 0.8), s: 1, p });
+    continue;
+  }
   const h = Number.parseFloat(t.height ?? '');
   const levels = Number.parseFloat(t['building:levels'] ?? '');
   const minLevel = Number.parseFloat(t['building:min_level'] ?? '');

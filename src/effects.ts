@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { type Vec2, distance, makeRng } from './logic';
-import { type World, pointAt } from './world';
+import { type World, edgesNear, pointAt, roadClearance } from './world';
 import { crowdGeometry } from './models';
 
 // ---------- Particles ----------
@@ -112,6 +112,8 @@ export class Crowd {
   private head: THREE.InstancedMesh;
   private arms: THREE.InstancedMesh;
   private legs: THREE.InstancedMesh;
+  private shins: THREE.InstancedMesh;
+  private knee = new THREE.Matrix4();
   private base = new THREE.Matrix4();
   private m = new THREE.Matrix4();
   private joint = new THREE.Matrix4();
@@ -133,6 +135,7 @@ export class Crowd {
     this.head = new THREE.InstancedMesh(geo.head, mat, count);
     this.arms = new THREE.InstancedMesh(geo.arm, mat, count * 2);
     this.legs = new THREE.InstancedMesh(geo.leg, mat, count * 2);
+    this.shins = new THREE.InstancedMesh(geo.shin, mat, count * 2);
     const c = new THREE.Color();
     const pick = (a: number[]) => a[Math.floor(this.rng() * a.length)];
     for (let i = 0; i < count; i++) {
@@ -143,29 +146,45 @@ export class Crowd {
       for (const k of [0, 1]) {
         this.arms.setColorAt(i * 2 + k, c.setHex(top));
         this.legs.setColorAt(i * 2 + k, c.setHex(bottom));
+        this.shins.setColorAt(i * 2 + k, c.setHex(bottom));
       }
     }
-    for (const m of [this.body, this.head, this.arms, this.legs]) {
+    for (const m of [this.body, this.head, this.arms, this.legs, this.shins]) {
       m.frustumCulled = false;
       m.castShadow = true;
     }
-    this.group.add(this.body, this.head, this.arms, this.legs);
+    this.group.add(this.body, this.head, this.arms, this.legs, this.shins);
   }
 
   private spawn(near: Vec2, min: number, max: number): Walker {
-    for (let tries = 0; tries < 30; tries++) {
-      const id = this.streets[Math.floor(this.rng() * this.streets.length)];
-      const e = this.world.edges[id];
+    // Only streets near the player: the map is far too big to pick at random.
+    const local = edgesNear(this.world, near, max).filter((e) => e.length > 20 && e.kind !== 'service' && !e.kind.startsWith('motorway') && e.kind !== 'trunk');
+    for (let tries = 0; tries < 30 && local.length; tries++) {
+      const e = local[Math.floor(this.rng() * local.length)];
+      const id = e.id;
       const s = this.rng() * e.length;
       const p = pointAt(e, s);
       const d = distance(p, near);
       if (d < min || d > max) continue;
+      const side = this.rng() < 0.5 ? 1 : -1;
+      if (roadClearance(this.world, pointAt(e, s, (e.width / 2 + 1.6) * side), 12) < 0.6) continue;
       return {
-        edge: id, side: this.rng() < 0.5 ? 1 : -1, s, dir: this.rng() < 0.5 ? 1 : -1,
+        edge: id, side, s, dir: this.rng() < 0.5 ? 1 : -1,
         speed: 1.1 + this.rng() * 0.6, dodge: 0, hop: 0, phase: this.rng() * 10,
       };
     }
     return { edge: this.streets[0], side: 1, s: 0, dir: 1, speed: 1.2, dodge: 0, hop: 0, phase: 0 };
+  }
+
+  /** Thigh at the hip, then the shin hanging from the knee, bent back by `knee` radians. */
+  private leg(index: number, x: number, swing: number, knee: number): void {
+    this.joint.makeTranslation(x, 0.92, 0);
+    this.swing.makeRotationX(swing - knee * 0.35);
+    this.m.copy(this.base).multiply(this.joint).multiply(this.swing);
+    this.legs.setMatrixAt(index, this.m);
+    this.knee.makeTranslation(0, -0.44, 0).multiply(this.swing.makeRotationX(knee));
+    this.m.multiply(this.knee);
+    this.shins.setMatrixAt(index, this.m);
   }
 
   private limb(mesh: THREE.InstancedMesh, index: number, x: number, y: number, angle: number): void {
@@ -179,7 +198,13 @@ export class Crowd {
     this.walkers.forEach((w, i) => {
       const e = this.world.edges[w.edge];
       const off = (e.width / 2 + 1.6 + w.dodge * 0.9) * w.side;
-      const p = pointAt(e, w.s, off);
+      let p = pointAt(e, w.s, off);
+      if (w.dodge < 0.05 && roadClearance(this.world, p, 12) < 0.4) {
+        // Never walk into the carriageway (junctions, other roads): turn back.
+        w.dir = (w.dir * -1) as 1 | -1;
+        w.s += w.speed * w.dir * dt * 2;
+        p = pointAt(e, w.s, off);
+      }
       if (distance(p, player) > 220) {
         Object.assign(w, this.spawn(player, 120, 200));
         return;
@@ -206,14 +231,16 @@ export class Crowd {
       const arm = near ? -1.2 : -swing * 0.8; // arms up when jumping clear
       this.limb(this.arms, i * 2, -0.2, 1.4, arm);
       this.limb(this.arms, i * 2 + 1, 0.2, 1.4, near ? -1.2 : swing * 0.8);
-      this.limb(this.legs, i * 2, -0.09, 0.92, swing);
-      this.limb(this.legs, i * 2 + 1, 0.09, 0.92, -swing);
+      // Knees bend as each leg swings through; feet stay under the body.
+      const bend = (p: number) => stride * (0.12 + 0.75 * Math.max(0, Math.sin(p))) + (1 - stride) * 0.05;
+      this.leg(i * 2, -0.09, swing, bend(phase + 0.9));
+      this.leg(i * 2 + 1, 0.09, -swing, bend(phase + 0.9 + Math.PI));
     });
-    for (const m of [this.body, this.head, this.arms, this.legs]) m.instanceMatrix.needsUpdate = true;
+    for (const m of [this.body, this.head, this.arms, this.legs, this.shins]) m.instanceMatrix.needsUpdate = true;
   }
 
   dispose(): void {
-    for (const m of [this.body, this.head, this.arms, this.legs]) m.geometry.dispose();
+    for (const m of [this.body, this.head, this.arms, this.legs, this.shins]) m.geometry.dispose();
     (this.body.material as THREE.Material).dispose();
   }
 }

@@ -1,12 +1,22 @@
 # Boda Dash: Nairobi
 
-A 3D driving life sim set on the real streets of Nairobi's CBD. You arrive in the city with KSh 500 and an old bicycle. Hustle for scarce delivery orders, pay rent, eat, and save for riding school. Get a boda on loan, then a car for a ride app, and finally a pickup and a matatu of your own.
+A 3D driving life sim set on the real roads of Nairobi and Kiambu. You arrive in the city with KSh 500, an old bicycle and a one-room mabati house in Mathare. Hustle for scarce delivery orders, pay rent, eat, and save for riding school. Get a boda on loan, then a car for a ride app, and finally a pickup and a matatu of your own.
 
 Built with TypeScript, Three.js and Vite. It runs in the browser on desktop and phones, and is packaged as an Android app with Capacitor. Every sound is made live in code; there are no audio files.
 
 ## Features
 
-- **Real Nairobi**: about 1,250 road segments and 1,500 buildings from OpenStreetMap, including Moi Avenue, Kenyatta Avenue, Uhuru Highway, Haile Selassie Avenue, Tom Mboya Street and River Road. Buildings use their mapped heights and floor counts. The street you are on is shown on screen.
+- **Real Nairobi and Kiambu**, from OpenStreetMap: a 58 × 55 km region with 11,600 road segments, from Kikuyu and Limuru to Kiambu, Ruiru and Thika, with Thika Road, Waiyaki Way, Mombasa Road, Kiambu Road and Limuru Road.
+  - Every street and building in the CBD, including Moi Avenue, Kenyatta Avenue, Uhuru Highway and River Road. Buildings use their mapped heights and floor counts.
+  - Every street in Mathare, with about 6,400 iron-sheet (mabati) houses.
+  - Outside these two areas, the main roads only.
+  - The city is drawn in tiles, so only the area around you is rendered. The phone map zooms from street level out to the whole region (🌍).
+- **Traffic lights** at the busy junctions in town. Cars queue at red, and they never drive through you: they wait and hoot.
+- **Home**: a mabati room in Mathare (KSh 85 a night) with a NYUMBANI sign. Sleep there and you wake with full energy; sleep anywhere else and you get only half.
+- **Papers and gear** at real prices, bought in the Leseni app:
+  - NTSA smart DL card (KSh 3,050), needed before you can own any motor vehicle.
+  - Helmet and reflector jacket (KSh 3,500), needed for a boda.
+  - Certificate of good conduct (KSh 1,050) and NTSA PSV badge (KSh 1,500), needed for ride-hail and matatu work.
 - **A life story** in nine chapters, told by SMS from Mama, a boda rider friend, lenders and the driving school (the **Maisha** app): from 5 bicycle deliveries, to a class A licence, a boda on loan, a car, and finally a pickup and a matatu with no loans.
 - **Five vehicles**, from a bicycle to logistics:
   - **Bicycle** deliveries: short hops, no fuel and no licence, but pedalling uses up your energy.
@@ -23,7 +33,7 @@ Built with TypeScript, Three.js and Vite. It runs in the browser on desktop and 
   - Buy with cash or on a loan with a 10% deposit: saloon KSh 650,000, pickup KSh 1,450,000, matatu KSh 2,600,000.
   - Delivery, ride and cargo apps keep a commission (15%, 18% and 10%).
 - **Driving licences**: class A (motorcycles) to start; class B for a car; then C1 for a pickup, or D1 for a matatu after 10 ride-hail trips. Each test is 5 checkpoints in a school vehicle, some of them full stops, with a 50 km/h limit. Collisions, speeding and rolling stops cost points; the pass mark is 70.
-- **Fuel**: each vehicle burns its real consumption (2.6 L/100 km for the boda up to 12 for the matatu), more at full throttle or on nitro, and a little when idling. Six petrol stations show pump prices (petrol KSh 177.30, diesel KSh 167.40). Run dry and you can call a rider with a jerrycan.
+- **Fuel**: shown on the dashboard dial (E to F). Stop at one of 40 petrol stations and a pump panel appears: +5 L, +20 L or fill up. Each vehicle burns its real consumption (2.6 L/100 km for the boda up to 12 for the matatu), more at full throttle or on nitro, and a little when idling. Stations show pump prices (petrol KSh 177.30, diesel KSh 167.40). Run dry and you can call a rider with a jerrycan.
 - **In-game phone** (Tab or 📱), with these apps:
   - **Haraka**: deliveries.
   - **Safiri**: rides.
@@ -46,7 +56,7 @@ Built with TypeScript, Three.js and Vite. It runs in the browser on desktop and 
 - **Upgrades for each vehicle**: engine, turbo, tyres and nitro tank.
 - **Saves** your career, vehicles and position.
 - **Speedometer dial** with a nitro gauge, and a fuel gauge.
-- **Mobile ready**: an on-screen steering wheel you turn by dragging, gas and brake pedals, safe-area support, landscape lock on Android, low graphics mode, and an FPS counter.
+- **Mobile ready**: in a phone browser it goes fullscreen and turns to landscape when you press Play; held upright, it asks you to turn the phone. The Android app turns between both landscape sides automatically. Also an on-screen steering wheel you turn by dragging, gas and brake pedals, safe-area support, landscape lock on Android, low graphics mode, and an FPS counter.
 
 ## Controls
 
@@ -98,7 +108,8 @@ To rebuild the map, or to make a different area:
 2. Run:
 
    ```bash
-   node scripts/build-map.mjs roads.json buildings.json public/maps/nairobi-cbd.json "Nairobi CBD"
+   CLIP="-1.45,36.60,-0.95,37.12" ORIGIN="-1.290402,36.818272" INFORMAL="-1.272,36.845,-1.250,36.875" \
+     node scripts/build-map.mjs roads.json buildings.json public/maps/nairobi-kiambu.json "Nairobi & Kiambu"
    ```
 
 ## How the code is organised

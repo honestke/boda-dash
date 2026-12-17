@@ -3,7 +3,7 @@ import { Sky } from 'three/addons/objects/Sky.js';
 import { HDRLoader } from 'three/addons/loaders/HDRLoader.js';
 import { mergeGeometries, mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js';
 import { makeRng, type Vec2 } from './logic';
-import { type World, nearestEdge, pointInPolygon } from './world';
+import { type Signals, type World, buildingAt, nearestEdge, pointAt, pointInPolygon, roadClearance, signalState } from './world';
 import {
   type FacadeKind,
   type PBRSet,
@@ -82,7 +82,7 @@ class MeshBuilder {
 const UP = new THREE.Vector3(0, 1, 0);
 
 /** A flat strip following a polyline, `half` metres either side of `offset`. */
-function ribbon(mb: MeshBuilder, pts: Vec2[], half: number, y: number, offset = 0, uScale = 1, vScale = 1): void {
+function ribbon(mb: MeshBuilder, pts: Vec2[], half: number, y: number, offset = 0, uScale = 1, vScale = 1, worldUv = false): void {
   if (pts.length < 2) return;
   let dist = 0;
   let prevL = -1;
@@ -109,8 +109,13 @@ function ribbon(mb: MeshBuilder, pts: Vec2[], half: number, y: number, offset = 
     if (i > 0) dist += Math.hypot(pts[i].x - pts[i - 1].x, pts[i].z - pts[i - 1].z);
     const cx = pts[i].x + lx * offset;
     const cz = pts[i].z + lz * offset;
-    const L = mb.vertex(cx + lx * half * scale, y, cz + lz * half * scale, 0, 1, 0, 0, dist * vScale);
-    const R = mb.vertex(cx - lx * half * scale, y, cz - lz * half * scale, 0, 1, 0, half * 2 * uScale, dist * vScale);
+    const lX = cx + lx * half * scale;
+    const lZ = cz + lz * half * scale;
+    const rX = cx - lx * half * scale;
+    const rZ = cz - lz * half * scale;
+    // World-space UVs where strips overlap (junctions, dual carriageways), so overlaps match and never flicker.
+    const L = mb.vertex(lX, y, lZ, 0, 1, 0, worldUv ? lX : 0, worldUv ? lZ : dist * vScale);
+    const R = mb.vertex(rX, y, rZ, 0, 1, 0, worldUv ? rX : half * 2 * uScale, worldUv ? rZ : dist * vScale);
     if (i > 0) {
       mb.tri(prevL, prevR, R, UP);
       mb.tri(prevL, R, L, UP);
@@ -210,7 +215,115 @@ function wallStrip(mb: MeshBuilder, pts: Vec2[], offset: number, y0: number, y1:
 export interface CityView {
   group: THREE.Group;
   setNight(night: number): void;
+  /** Show only the tiles near the camera; the region is far too big to draw at once. */
+  update(focus: Vec2): void;
 }
+
+const TILE = 750; // metres
+
+/**
+ * Split every mesh in `group` into square tiles so far-away parts can be hidden.
+ * Plain meshes are cut by triangle; instanced meshes by instance position.
+ */
+function tileGroup(group: THREE.Group): { tiles: { group: THREE.Group; x: number; z: number; near: THREE.Object3D[] }[] } {
+  const tiles = new Map<string, { group: THREE.Group; x: number; z: number; near: THREE.Object3D[] }>();
+  const tileFor = (x: number, z: number) => {
+    const ix = Math.floor(x / TILE);
+    const iz = Math.floor(z / TILE);
+    const key = ix + ',' + iz;
+    let t = tiles.get(key);
+    if (!t) {
+      t = { group: new THREE.Group(), x: (ix + 0.5) * TILE, z: (iz + 0.5) * TILE, near: [] };
+      tiles.set(key, t);
+    }
+    return t;
+  };
+  for (const child of [...group.children]) {
+    if (child.userData.whole) continue;
+    if (child instanceof THREE.InstancedMesh) {
+      const buckets = new Map<string, number[]>();
+      const m = new THREE.Matrix4();
+      for (let i = 0; i < child.count; i++) {
+        child.getMatrixAt(i, m);
+        const key = Math.floor(m.elements[12] / TILE) + ',' + Math.floor(m.elements[14] / TILE);
+        let b = buckets.get(key);
+        if (!b) buckets.set(key, (b = []));
+        b.push(i);
+      }
+      for (const list of buckets.values()) {
+        const part = new THREE.InstancedMesh(child.geometry, child.material, list.length);
+        list.forEach((src, j) => {
+          child.getMatrixAt(src, m);
+          part.setMatrixAt(j, m);
+          if (child.instanceColor) part.setColorAt(j, new THREE.Color().fromArray(child.instanceColor.array, src * 3));
+        });
+        part.castShadow = child.castShadow;
+        part.receiveShadow = child.receiveShadow;
+        part.frustumCulled = true;
+        part.computeBoundingSphere();
+        child.getMatrixAt(list[0], m);
+        const tile = tileFor(m.elements[12], m.elements[14]);
+        tile.group.add(part);
+        if (child.userData.near) tile.near.push(part);
+      }
+      group.remove(child);
+      continue;
+    }
+    if (!(child instanceof THREE.Mesh)) continue;
+    const g = child.geometry as THREE.BufferGeometry;
+    const index = g.index;
+    const pos = g.getAttribute('position');
+    if (!index || !pos) continue;
+    const parts = new Map<string, number[]>();
+    for (let t = 0; t < index.count; t += 3) {
+      const a = index.getX(t), b = index.getX(t + 1), c = index.getX(t + 2);
+      const cx = (pos.getX(a) + pos.getX(b) + pos.getX(c)) / 3;
+      const cz = (pos.getZ(a) + pos.getZ(b) + pos.getZ(c)) / 3;
+      const key = Math.floor(cx / TILE) + ',' + Math.floor(cz / TILE);
+      let p = parts.get(key);
+      if (!p) parts.set(key, (p = []));
+      p.push(a, b, c);
+    }
+    if (parts.size <= 1) {
+      const [key] = parts.keys();
+      if (key) {
+        const [ix, iz] = key.split(',').map(Number);
+        tileFor((ix + 0.5) * TILE, (iz + 0.5) * TILE).group.add(child);
+      }
+      continue;
+    }
+    for (const [key, tris] of parts) {
+      // Compact the vertices this tile uses.
+      const remap = new Map<number, number>();
+      const idx: number[] = [];
+      for (const v of tris) {
+        let n = remap.get(v);
+        if (n === undefined) remap.set(v, (n = remap.size));
+        idx.push(n);
+      }
+      const geo = new THREE.BufferGeometry();
+      for (const name of Object.keys(g.attributes)) {
+        const src = g.getAttribute(name);
+        const out = new Float32Array(remap.size * src.itemSize);
+        for (const [from, to] of remap) for (let k = 0; k < src.itemSize; k++) out[to * src.itemSize + k] = src.array[from * src.itemSize + k];
+        geo.setAttribute(name, new THREE.BufferAttribute(out, src.itemSize));
+      }
+      geo.setIndex(idx);
+      geo.computeBoundingSphere();
+      const mesh = new THREE.Mesh(geo, child.material);
+      mesh.castShadow = child.castShadow;
+      mesh.receiveShadow = child.receiveShadow;
+      const [ix, iz] = key.split(',').map(Number);
+      tileFor((ix + 0.5) * TILE, (iz + 0.5) * TILE).group.add(mesh);
+    }
+    group.remove(child);
+    g.dispose();
+  }
+  for (const t of tiles.values()) group.add(t.group);
+  return { tiles: [...tiles.values()] };
+}
+
+const MABATI_TINTS = ['#b8b2a6', '#a9a399', '#9c6a4a', '#8a5a3c', '#7f9bb0', '#6f9a7c', '#c9c1b0', '#a3794f'];
 
 const PLASTER = ['#efe6d2', '#e9dfcc', '#d8cbb2', '#f2efe8', '#e4d6a8', '#d9b48f', '#c98f6b', '#cfd5d2', '#e8d9c0', '#f0e2c8'];
 const CONCRETE = ['#e6e1d6', '#d7d2c8', '#cfc8b8', '#e9e4da', '#bdb8ae', '#d8cdb8'];
@@ -241,7 +354,7 @@ function pbrMaterial(set: PBRSet, extra: THREE.MeshStandardMaterialParameters = 
 
 /** Smooth, lumpy canopy made of several blobs. */
 function canopy(blobs: [number, number, number, number][], seed: number): THREE.BufferGeometry {
-  const parts = blobs.map(([x, y, z, r]) => new THREE.IcosahedronGeometry(r, 3).translate(x, y, z));
+  const parts = blobs.map(([x, y, z, r]) => new THREE.IcosahedronGeometry(r, 2).translate(x, y, z));
   let g = mergeGeometries(parts)!;
   g.deleteAttribute('uv');
   g.deleteAttribute('normal');
@@ -330,12 +443,14 @@ export function buildCity(world: World, quality: 'high' | 'low'): CityView {
   }
   for (const e of world.edges) {
     const half = e.width / 2;
-    ribbon(pave, e.pts, half + 3.2, 0.05, 0, 1, 1);
-    ribbon(road, e.pts, half, 0.08, 0, 1, 1);
+    // Paved footways in town; bare murram verges on side streets out in the estates.
+    const estate = !e.major && Math.hypot(e.pts[0].x, e.pts[0].z) > 2500;
+    if (!estate) ribbon(pave, e.pts, half + 3.2, 0.05, 0, 1, 1, true);
+    ribbon(road, e.pts, half, 0.08, 0, 1, 1, true);
   }
   world.nodes.forEach((n, i) => {
     if (!nodeRadius[i]) return;
-    disc(pave, n.x, n.z, nodeRadius[i] + 3.2, 0.05, 1);
+    if (Math.hypot(n.x, n.z) <= 2500 || world.nodeEdges[i].some((id) => world.edges[id].major)) disc(pave, n.x, n.z, nodeRadius[i] + 3.2, 0.05, 1);
     disc(road, n.x, n.z, nodeRadius[i], 0.08, 1);
   });
 
@@ -429,6 +544,8 @@ export function buildCity(world: World, quality: 'high' | 'low'): CityView {
     mb.tri(i0, i1, i2, nn);
     mb.tri(i0, i2, i3, nn);
   };
+  const shackWalls = new MeshBuilder();
+  const shackRoofs = new MeshBuilder();
   for (const b of world.buildings) {
     let pts = b.pts;
     let area = 0;
@@ -438,6 +555,39 @@ export function buildCity(world: World, quality: 'high' | 'low'): CityView {
       area += p.x * q.z - q.x * p.z;
     }
     if (area < 0) pts = [...pts].reverse();
+    if (b.style === 'mabati') {
+      // Iron-sheet house: corrugated walls (often painted, often rusty) and a low roof with an overhang.
+      const tint = new THREE.Color(MABATI_TINTS[Math.floor(rng() * MABATI_TINTS.length)]);
+      let run = 0;
+      for (let i = 0; i < pts.length; i++) {
+        const a = pts[i];
+        const c = pts[(i + 1) % pts.length];
+        const len = Math.hypot(c.x - a.x, c.z - a.z);
+        if (len < 0.05) continue;
+        n.set((c.z - a.z) / len, 0, -(c.x - a.x) / len);
+        quad(shackWalls, a, c, 0, b.h, n, run, run + len, 0, b.h, tint);
+        run += len;
+      }
+      const mx = pts.reduce((s, p) => s + p.x, 0) / pts.length;
+      const mz = pts.reduce((s, p) => s + p.z, 0) / pts.length;
+      const grow = (p: Vec2) => {
+        const dx = p.x - mx;
+        const dz = p.z - mz;
+        const l = Math.hypot(dx, dz) || 1;
+        return { x: p.x + (dx / l) * 0.35, z: p.z + (dz / l) * 0.35 };
+      };
+      const eave = pts.map(grow);
+      const rusty = new THREE.Color().setHSL(0.07, 0.25 + rng() * 0.3, 0.38 + rng() * 0.25);
+      const roofFaces = THREE.ShapeUtils.triangulateShape(eave.map((p) => new THREE.Vector2(p.x, p.z)), []);
+      const tilt = (rng() - 0.5) * 0.12; // single-pitch roof, falling one way
+      const base0 = shackRoofs.pos.length / 3;
+      for (const p of eave) shackRoofs.vertex(p.x, b.h + 0.15 + (p.x - mx) * tilt, p.z, 0, 1, 0, p.x, p.z, rusty);
+      for (const f of roofFaces) shackRoofs.tri(base0 + f[0], base0 + f[1], base0 + f[2], UP);
+      const base1 = shackRoofs.pos.length / 3;
+      for (const p of eave) shackRoofs.vertex(p.x, b.h + 0.1 + (p.x - mx) * tilt, p.z, 0, -1, 0, p.x, p.z, rusty);
+      for (const f of roofFaces) shackRoofs.tri(base1 + f[0], base1 + f[1], base1 + f[2], new THREE.Vector3(0, -1, 0));
+      continue;
+    }
     const roll = rng();
     const kind: FacadeKind = b.h >= 45 || (b.h >= 28 && roll < 0.35)
       ? 'curtain'
@@ -506,7 +656,7 @@ export function buildCity(world: World, quality: 'high' | 'low'): CityView {
     const mz = pts.reduce((s, p) => s + p.z, 0) / pts.length;
     if (pointInPolygon({ x: mx, z: mz }, pts)) {
       // Rooftop clutter: water tanks on low blocks, lift rooms and plant on towers.
-      if (kind !== 'curtain' && b.h < 30 && rng() < 0.6) {
+      if (kind !== 'curtain' && b.h < 30 && rng() < 0.35) {
         for (let k = 0; k < 1 + Math.floor(rng() * 3); k++) tanks.push(new THREE.Matrix4().makeTranslation(mx + (rng() - 0.5) * 3, b.h + 0.75, mz + (rng() - 0.5) * 3));
       }
       if (b.h >= 15 && rng() < 0.7) {
@@ -545,8 +695,15 @@ export function buildCity(world: World, quality: 'high' | 'low'): CityView {
   const roofMesh = new THREE.Mesh(roofs.build(), pbrMaterial(roofSet, { vertexColors: true }));
   roofMesh.castShadow = roofMesh.receiveShadow = true;
   group.add(shopMesh, canopyMesh, roofMesh);
+  if (shackWalls.pos.length) {
+    const wallSet = photo(repeat(roof(9), 1 / 2), 'rusty_corrugated_iron', 1);
+    const shackWallMesh = new THREE.Mesh(shackWalls.build(), pbrMaterial(wallSet, { vertexColors: true, metalness: 0.35, side: THREE.DoubleSide }));
+    const shackRoofMesh = new THREE.Mesh(shackRoofs.build(), pbrMaterial(mabati, { vertexColors: true, metalness: 0.45 }));
+    shackWallMesh.castShadow = shackWallMesh.receiveShadow = shackRoofMesh.castShadow = shackRoofMesh.receiveShadow = true;
+    group.add(shackWallMesh, shackRoofMesh);
+  }
 
-  const tankMesh = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.75, 0.8, 1.5, 16), new THREE.MeshStandardMaterial({ color: 0x17181a, roughness: 0.45 }), Math.max(1, tanks.length));
+  const tankMesh = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.75, 0.8, 1.5, 10), new THREE.MeshStandardMaterial({ color: 0x17181a, roughness: 0.45 }), Math.max(1, tanks.length));
   tanks.forEach((m, i) => tankMesh.setMatrixAt(i, m));
   tankMesh.count = tanks.length;
   const plantMesh = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), pbrMaterial(roofSet, { color: 0xcfc8bb }), Math.max(1, plant.length));
@@ -560,17 +717,14 @@ export function buildCity(world: World, quality: 'high' | 'low'): CityView {
   const bulbs: THREE.Matrix4[] = [];
   const trees: THREE.Vector3[] = [];
   const q = new THREE.Quaternion();
-  const blocked = (p: Vec2) => {
-    for (const b of world.buildings) {
-      if (p.x < b.minX - 1 || p.x > b.maxX + 1 || p.z < b.minZ - 1 || p.z > b.maxZ + 1) continue;
-      if (pointInPolygon(p, b.pts)) return true;
-    }
-    return false;
-  };
-  const spacing = high ? 30 : 45;
+  const blocked = (p: Vec2) => !!buildingAt(world, p, 1);
   for (const e of world.edges) {
     if (e.length < 20) continue;
     const half = e.width / 2;
+    // Lamps every 30 m in town; out on the highways, wider apart and only on the big roads.
+    const inTown = Math.hypot(e.pts[0].x, e.pts[0].z) < 4500;
+    if (!inTown && e.major && e.width < 11) continue;
+    const spacing = (high ? 30 : 45) * (inTown ? 1 : 2.5);
     for (let s = 10; s < e.length - 10; s += spacing) {
       let i = 1;
       while (i < e.pts.length - 1 && e.cum[i] < s) i++;
@@ -587,13 +741,13 @@ export function buildCity(world: World, quality: 'high' | 'low'): CityView {
         const spot = { x: px + lx * off, z: pz + lz * off };
         if (e.major) {
           if (side === -1 && e.width < 12) continue;
-          if (blocked(spot)) continue;
+          if (blocked(spot) || roadClearance(world, spot) < 0.5) continue; // never stand in another road
           q.setFromAxisAngle(UP, h + (side === 1 ? -Math.PI / 2 : Math.PI / 2));
           poles.push(new THREE.Matrix4().compose(new THREE.Vector3(spot.x, 0, spot.z), q, new THREE.Vector3(1, 1, 1)));
           bulbs.push(new THREE.Matrix4().compose(new THREE.Vector3(spot.x - lx * side * 2.1, 8.55, spot.z - lz * side * 2.1), q, new THREE.Vector3(1, 1, 1)));
         } else if (rng() < 0.45) {
           const tp = { x: px + lx * (half + 2.2) * side, z: pz + lz * (half + 2.2) * side };
-          if (!blocked(tp)) trees.push(new THREE.Vector3(tp.x, 0, tp.z));
+          if (!blocked(tp) && roadClearance(world, tp) > 1) trees.push(new THREE.Vector3(tp.x, 0, tp.z));
         }
       }
     }
@@ -687,12 +841,25 @@ export function buildCity(world: World, quality: 'high' | 'low'): CityView {
       crowns.setColorAt(i, purple ? colour.set('#b49ae8') : colour.setHSL(0.24 + rng() * 0.06, 0.35 + rng() * 0.2, 0.42 + rng() * 0.15));
     });
     trunks.castShadow = crowns.castShadow = true;
+    trunks.userData.near = crowns.userData.near = true; // trees fade out sooner than buildings
     crowns.receiveShadow = true;
     group.add(trunks, crowns);
   });
 
+  ground.userData.whole = true;
+  const { tiles } = tileGroup(group);
+  const viewRange = high ? 1500 : 1000;
   return {
     group,
+    update(focus) {
+      for (const t of tiles) {
+        const dx = Math.abs(t.x - focus.x);
+        const dz = Math.abs(t.z - focus.z);
+        t.group.visible = dx < viewRange && dz < viewRange;
+        const near = dx < viewRange * 0.55 && dz < viewRange * 0.55;
+        for (const o of t.near) o.visible = near;
+      }
+    },
     setNight(night) {
       for (const m of facadeMats) m.emissiveIntensity = night * 1.1;
       shopMat.emissiveIntensity = night * 1.4;
@@ -1125,13 +1292,13 @@ export interface Station extends Vec2 {
 const BRANDS: [string, string][] = [['TWIGA', '#e2231a'], ['SIMBA', '#0a5bd3'], ['JUA ENERGY', '#f2a900'], ['KIFARU', '#0f8a4b']];
 
 /** Pick well-spread kerbside spots on main roads for petrol stations. */
-export function pickStations(world: World, count: number): Station[] {
+export function pickStations(world: World, count: number, where: (p: Vec2) => boolean = () => true, seed = 99): Station[] {
   // Main streets, but not the elevated expressway.
-  const candidates = world.spots.filter((s) => world.edges[s.edge].major && !/expressway/i.test(world.edges[s.edge].name ?? ''));
+  const candidates = world.spots.filter((s) => where(s) && world.edges[s.edge].major && !/expressway/i.test(world.edges[s.edge].name ?? ''));
   const pool = candidates.length > count * 4 ? candidates : world.spots;
   const chosen: Vec2[] = [];
   const out: Station[] = [];
-  const r = makeRng(99);
+  const r = makeRng(seed);
   for (let k = 0; k < count && pool.length; k++) {
     let best = pool[0];
     let bestD = -1;
@@ -1221,4 +1388,111 @@ export function buildStations(stations: Station[], petrol: number, diesel: numbe
       glow.emissiveIntensity = 0.3 + n * 2.2;
     },
   };
+}
+
+// ---------- Traffic lights ----------
+
+/** Signal heads on the left kerb of each road into a signalled junction, facing oncoming traffic. */
+export function buildSignalLights(world: World, sig: Signals): { group: THREE.Group; update(): void } {
+  const group = new THREE.Group();
+  const heads: { node: number; edge: number; m: THREE.Matrix4 }[] = [];
+  const q = new THREE.Quaternion();
+  for (const [node, edges] of sig.nodes) {
+    for (const id of edges.keys()) {
+      const e = world.edges[id];
+      const intoB = e.b === node; // traffic entering the junction travels a→b on this edge
+      if (e.oneway && !intoB) continue; // nobody drives into the junction this way
+      const s = intoB ? e.length - 9 : 9;
+      if (s < 2 || s > e.length - 2) continue;
+      const p = pointAt(e, s);
+      const heading = intoB ? p.heading : p.heading + Math.PI; // direction of travel towards the node
+      const lx = Math.cos(heading);
+      const lz = -Math.sin(heading);
+      const spot = { x: p.x + lx * (e.width / 2 + 0.6), z: p.z + lz * (e.width / 2 + 0.6) };
+      if (roadClearance(world, spot) < 0.3) continue;
+      q.setFromAxisAngle(UP, heading + Math.PI); // face the drivers
+      heads.push({ node, edge: id, m: new THREE.Matrix4().compose(new THREE.Vector3(spot.x, 0, spot.z), q, new THREE.Vector3(1, 1, 1)) });
+    }
+  }
+  const n = Math.max(1, heads.length);
+  const dark = new THREE.MeshStandardMaterial({ color: 0x1b1c1e, roughness: 0.55, metalness: 0.3 });
+  const poleGeo = mergeGeometries([
+    new THREE.CylinderGeometry(0.06, 0.08, 3.4, 10).translate(0, 1.7, 0),
+    new THREE.BoxGeometry(0.34, 1.0, 0.24).translate(0, 3.6, 0),
+    new THREE.BoxGeometry(0.5, 1.2, 0.03).translate(0, 3.6, -0.13), // backboard
+  ]);
+  const poles = new THREE.InstancedMesh(poleGeo, dark, n);
+  const lampGeo = new THREE.CircleGeometry(0.1, 8);
+  const lampMat = new THREE.MeshBasicMaterial({ color: 0xffffff, toneMapped: false });
+  const lamps = [0, 1, 2].map((k) => {
+    const m = new THREE.InstancedMesh(lampGeo, lampMat, n);
+    heads.forEach((h, i) => m.setMatrixAt(i, h.m.clone().multiply(new THREE.Matrix4().makeTranslation(0, 3.92 - k * 0.31, 0.125))));
+    m.count = heads.length;
+    group.add(m);
+    return m;
+  });
+  heads.forEach((h, i) => poles.setMatrixAt(i, h.m));
+  poles.count = heads.length;
+  poles.castShadow = true;
+  group.add(poles);
+  const on = [new THREE.Color(0xff2a1a).multiplyScalar(3), new THREE.Color(0xffa01a).multiplyScalar(3), new THREE.Color(0x2aff6a).multiplyScalar(3)];
+  const off = [new THREE.Color(0x2a0806), new THREE.Color(0x2a1a06), new THREE.Color(0x062a10)];
+  let last = '';
+  return {
+    group,
+    update() {
+      const states = heads.map((h) => signalState(sig, h.node, h.edge));
+      const key = states.join();
+      if (key === last) return;
+      last = key;
+      states.forEach((st, i) => {
+        const lit = st === 'red' ? 0 : st === 'amber' ? 1 : 2;
+        lamps.forEach((m, k) => m.setColorAt(i, k === lit ? on[k] : off[k]));
+      });
+      for (const m of lamps) if (m.instanceColor) m.instanceColor.needsUpdate = true;
+    },
+  };
+}
+
+// ---------- Home ----------
+
+/** A hand-painted board outside your mabati room, and a soft glow over the door at night. */
+export function buildHomeSign(house: { pts: Vec2[] }, door: Vec2): THREE.Group {
+  const g = new THREE.Group();
+  // Stand the board on the pavement between the road and the house, facing the road.
+  let best = house.pts[0];
+  for (const p of house.pts) if (Math.hypot(p.x - door.x, p.z - door.z) < Math.hypot(best.x - door.x, best.z - door.z)) best = p;
+  const at = { x: (best.x * 2 + door.x) / 3, z: (best.z * 2 + door.z) / 3 };
+  const c = document.createElement('canvas');
+  c.width = 512;
+  c.height = 192;
+  const x = c.getContext('2d')!;
+  x.fillStyle = '#1d5a8a';
+  x.fillRect(0, 0, 512, 192);
+  x.strokeStyle = '#f4e9d0';
+  x.lineWidth = 10;
+  x.strokeRect(10, 10, 492, 172);
+  x.fillStyle = '#f4e9d0';
+  x.font = 'bold 84px system-ui, sans-serif';
+  x.textAlign = 'center';
+  x.fillText('NYUMBANI', 256, 112);
+  x.font = '32px system-ui, sans-serif';
+  x.fillText('Home · Mathare', 256, 160);
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  const board = new THREE.Mesh(new THREE.PlaneGeometry(1.6, 0.6), new THREE.MeshStandardMaterial({ map: tex, roughness: 0.8, side: THREE.DoubleSide }));
+  board.position.y = 2.1;
+  const wood = new THREE.MeshStandardMaterial({ color: 0x5a3c22, roughness: 0.9 });
+  for (const dx of [-0.7, 0.7]) {
+    const post = new THREE.Mesh(new THREE.BoxGeometry(0.08, 2.4, 0.08), wood);
+    post.position.set(dx, 1.2, -0.03);
+    post.castShadow = true;
+    g.add(post);
+  }
+  const bulb = new THREE.PointLight(0xffc27a, 6, 12, 2);
+  bulb.position.set(0, 2.8, 0.6);
+  g.add(board, bulb);
+  g.position.set(at.x, 0, at.z);
+  g.rotation.y = Math.atan2(door.x - at.x, door.z - at.z);
+  return g;
 }

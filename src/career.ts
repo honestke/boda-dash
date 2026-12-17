@@ -165,6 +165,7 @@ export interface Career {
   trips: number;
   rides: number; // ride-hail trips, needed for the PSV licence
   energy: number; // the rider's strength, 0..100: pedalling drains it, food and sleep restore it
+  docs: DocId[]; // documents and gear bought
   story: number; // chapters of the life story completed
   ratingSum: number;
   ratingCount: number;
@@ -200,6 +201,7 @@ export function newCareer(): Career {
     trips: 0,
     rides: 0,
     energy: 100,
+    docs: [],
     story: 0,
     ratingSum: 0,
     ratingCount: 0,
@@ -227,6 +229,8 @@ export function cannotBuy(c: Career, id: VehicleId, mode: BuyMode): string | nul
   const spec = VEHICLES[id];
   if (c.owned.includes(id)) return 'Owned';
   if (spec.licence && !c.licences.includes(spec.licence)) return `Needs class ${spec.licence} licence`;
+  const doc = VEHICLE_DOCS[id].find((d) => !c.docs.includes(d));
+  if (doc) return `Needs ${DOCS[doc].name.toLowerCase()}`;
   if (mode === 'loan') {
     if (spec.pedal) return 'Cash only';
     if (c.loans.some((l) => l.arrears > 0)) return 'Clear your loan arrears first';
@@ -275,8 +279,58 @@ export type DayEvent =
 
 /** Late fee added to arrears for each missed day. */
 export const LATE_FEE = 0.1;
-/** Rent for a bedsitter in Kayole, charged every night. */
-export const RENT = { daily: 200, text: 'Rent: bedsitter in Kayole' };
+/** Rent for a one-room mabati house in Mathare (about KSh 2,500 a month), charged every night. */
+export const RENT = { daily: 85, text: 'Rent: mabati room in Mathare' };
+
+/** Sleeping away from home (at a stage, in a kiosk) restores only this much energy. */
+export const ROUGH_SLEEP = 50;
+
+// ---------- Documents and gear ----------
+
+export type DocId = 'smartdl' | 'gear' | 'conduct' | 'badge';
+
+export interface DocSpec {
+  id: DocId;
+  name: string;
+  price: number;
+  why: string;
+  needs?: LicenceClass; // only after this licence
+}
+
+/** What Kenyan riders and drivers need besides the licence test, with what each costs. */
+export const DOCS: Record<DocId, DocSpec> = {
+  smartdl: { id: 'smartdl', name: 'NTSA smart driving licence card', price: 3_050, why: 'The card itself, 3 years. Needed before you can register any vehicle in your name.', needs: 'A' },
+  gear: { id: 'gear', name: 'Helmet and reflector jacket', price: 3_500, why: 'The law for every boda rider, and a passenger helmet too.', needs: 'A' },
+  conduct: { id: 'conduct', name: 'Certificate of good conduct', price: 1_050, why: 'DCI police clearance. Ride-hail apps and SACCOs ask for it.' },
+  badge: { id: 'badge', name: 'NTSA PSV badge', price: 1_500, why: 'Needed to carry paying passengers in a car or matatu.', needs: 'B' },
+};
+
+/** Why a document or piece of gear cannot be bought, or null. */
+export function cannotGetDoc(c: Career, id: DocId): string | null {
+  const d = DOCS[id];
+  if (c.docs.includes(id)) return 'Done';
+  if (d.needs && !c.licences.includes(d.needs)) return `Needs class ${d.needs} first`;
+  if (c.wallet < d.price) return `KSh ${d.price.toLocaleString()}`;
+  return null;
+}
+
+export function getDoc(c: Career, id: DocId, time: number): Career | null {
+  if (cannotGetDoc(c, id)) return null;
+  const paid = addMoney(c, -DOCS[id].price, DOCS[id].name, time);
+  return { ...paid, docs: [...c.docs, id] };
+}
+
+/** Documents a vehicle needs before you can buy it, beyond the licence. */
+const VEHICLE_DOCS: Record<VehicleId, DocId[]> = {
+  bicycle: [],
+  boda: ['smartdl', 'gear'],
+  saloon: ['smartdl'],
+  pickup: ['smartdl'],
+  matatu: ['smartdl', 'badge', 'conduct'],
+};
+
+/** Documents a kind of job needs. */
+export const JOB_DOCS: Record<JobType, DocId[]> = { delivery: [], ride: ['badge', 'conduct'], route: ['badge'], cargo: [] };
 /** Missed days before the lender takes the vehicle back. */
 export const REPOSSESS_AFTER = 3;
 
@@ -286,14 +340,14 @@ export const REPOSSESS_AFTER = 3;
  * cannot be met becomes arrears with a late fee; after REPOSSESS_AFTER missed
  * days a financed car, pickup or matatu is repossessed.
  */
-export function settleDays(c: Career, time: number): { career: Career; events: DayEvent[] } {
+export function settleDays(c: Career, time: number, atHome = true): { career: Career; events: DayEvent[] } {
   const today = dayOf(time);
   let career = c;
   const events: DayEvent[] = [];
   for (let d = c.day + 1; d <= today; d++) {
     career = addMoney(career, -RENT.daily, RENT.text, time);
     events.push({ type: 'paid', text: RENT.text, amount: RENT.daily });
-    career = { ...career, energy: 100 }; // a night's sleep
+    career = { ...career, energy: atHome ? 100 : Math.max(career.energy, ROUGH_SLEEP) }; // a night's sleep
     for (const id of career.owned) {
       const spec = VEHICLES[id];
       career = addMoney(career, -spec.dailyCost, `${spec.dailyCostText} (${id})`, time);
@@ -422,7 +476,10 @@ function streetLabel(s: Spot): string {
   return s.name ?? 'a side street';
 }
 
-function farSpot(rng: () => number, spots: Spot[], origin: Vec2, min: number, max: number): Spot {
+function farSpot(rng: () => number, all: Spot[], origin: Vec2, min: number, max: number): Spot {
+  // On a big map most spots are far away: choose among the ones in range.
+  const inRange = all.filter((s) => Math.abs(s.x - origin.x) <= max && Math.abs(s.z - origin.z) <= max);
+  const spots = inRange.length ? inRange : all;
   for (let i = 0; i < 60; i++) {
     const s = pick(rng, spots);
     const d = distance(s, origin);
@@ -553,9 +610,11 @@ export function beatenToIt(offer: Offer, stars: number, rng: () => number): bool
 }
 
 /** Why the current vehicle cannot take this offer, or null if it can. */
-export function cannotTake(offer: Offer, vehicle: VehicleId): string | null {
+export function cannotTake(offer: Offer, vehicle: VehicleId, docs?: DocId[]): string | null {
   const spec = VEHICLES[vehicle];
   if (spec.jobs.includes(offer.type)) {
+    const missing = docs && JOB_DOCS[offer.type].find((d) => !docs.includes(d));
+    if (missing) return `Needs ${DOCS[missing].name.toLowerCase()}`;
     if (offer.type === 'ride' && offer.passengers > spec.seats) return `Needs ${offer.passengers} seats`;
     if (offer.type === 'cargo' && offer.tonnes > spec.payload) return `Needs ${offer.tonnes} t payload`;
     return null;
@@ -860,13 +919,18 @@ export interface Chapter {
 export const STORY: Chapter[] = [
   {
     title: 'Kuja Nairobi', from: 'Mama',
-    text: 'You have reached Nairobi with KSh 500 and your cousin\'s old bicycle. Rent is KSh 200 every night. Eat, work hard, and call me.',
+    text: 'You have reached Nairobi with KSh 500 and your cousin\'s old bicycle. Your room in Mathare is KSh 85 a night. Eat, sleep at home, work hard, and call me.',
     goal: 'Finish 5 Haraka deliveries by bicycle', done: (c) => c.trips >= 5,
   },
   {
     title: 'Leseni ya pikipiki', from: 'Kevo (boda rider)',
     text: 'Bicycle money is small, my friend. Save for riding school, pass your class A test, then we talk about a boda.',
     goal: 'Get a class A licence (KSh 7,500)', done: (c) => c.licences.includes('A'),
+  },
+  {
+    title: 'Karatasi', from: 'Kevo (boda rider)',
+    text: 'Licence ni ya kwanza tu. Pay NTSA for the smart DL card, and buy a helmet and reflector jacket. Police at Globe roundabout check everything.',
+    goal: 'Get the smart DL card, helmet and jacket (Leseni app)', done: (c) => c.docs.includes('smartdl') && c.docs.includes('gear'),
   },
   {
     title: 'Boda ya kwanza', from: 'Pikipiki Credit',
@@ -885,8 +949,8 @@ export const STORY: Chapter[] = [
   },
   {
     title: 'Safiri driver', from: 'Gari Finance',
-    text: 'A clean used saloon for ride-hailing: 10% down, daily repayments. Passengers pay better than parcels.',
-    goal: 'Own a saloon car', done: (c) => c.owned.includes('saloon'),
+    text: 'A clean used saloon for ride-hailing: 10% down, daily repayments. Safiri will also want your PSV badge and a certificate of good conduct.',
+    goal: 'Own a saloon, with a PSV badge and good conduct', done: (c) => c.owned.includes('saloon') && c.docs.includes('badge') && c.docs.includes('conduct'),
   },
   {
     title: 'Jina kwa apps', from: 'Kevo',

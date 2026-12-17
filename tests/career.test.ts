@@ -22,6 +22,10 @@ import {
   LICENCES,
   FUEL_PRICE,
   MARKET,
+  DOCS,
+  type DocId,
+  cannotGetDoc,
+  getDoc,
   RENT,
   STORY,
   advanceStory,
@@ -87,7 +91,7 @@ describe('vehicles and money', () => {
   });
 
   it('buys a car only with enough money, and switches to it', () => {
-    const poor = { ...newCareer(), licences: ['A', 'B'] as ('A' | 'B')[] };
+    const poor = { ...newCareer(), licences: ['A', 'B'] as ('A' | 'B')[], docs: ['smartdl'] as DocId[] };
     expect(buyVehicle(poor, 'saloon', 0)).toBeNull();
     const rich = addMoney(poor, VEHICLES.saloon.price, 'test', 0);
     const c = buyVehicle(rich, 'saloon', 10)!;
@@ -230,7 +234,7 @@ describe('near-miss streak', () => {
 
 /** A rider a few chapters in: class A and a boda on loan. */
 function onBoda() {
-  return { ...newCareer(), licences: ['A'] as ('A' | 'B')[], owned: ['bicycle', 'boda'] as ('bicycle' | 'boda')[], vehicle: 'boda' as const, loans: [loanFor('boda')] };
+  return { ...newCareer(), licences: ['A'] as ('A' | 'B')[], docs: ['smartdl', 'gear', 'badge', 'conduct'] as DocId[], owned: ['bicycle', 'boda'] as ('bicycle' | 'boda')[], vehicle: 'boda' as const, loans: [loanFor('boda')] };
 }
 
 describe('realistic economy', () => {
@@ -239,7 +243,13 @@ describe('realistic economy', () => {
     expect(c.licences).toEqual([]);
     expect(c.loans).toHaveLength(0);
     expect(cannotBuy({ ...c, wallet: 1e6 }, 'boda', 'loan')).toMatch(/class A/);
-    const licensed = { ...c, licences: ['A' as const] };
+    const unpapered = { ...c, licences: ['A' as const] };
+    expect(cannotBuy(unpapered, 'boda', 'loan')).toMatch(/smart driving licence/);
+    expect(cannotGetDoc(unpapered, 'smartdl')).toMatch(/KSh/);
+    let licensed = getDoc({ ...unpapered, wallet: 7_000 }, 'smartdl', 0)!;
+    licensed = getDoc(licensed, 'gear', 0)!;
+    expect(licensed.wallet).toBe(7_000 - DOCS.smartdl.price - DOCS.gear.price);
+    licensed = { ...licensed, wallet: 0 };
     expect(cannotBuy(licensed, 'boda', 'loan')).toMatch(/Deposit/);
     const b = buyVehicle({ ...licensed, wallet: 20_000 }, 'boda', 0, 'loan')!;
     expect(b.owned).toEqual(['bicycle', 'boda']);
@@ -268,7 +278,9 @@ describe('realistic economy', () => {
     expect(res.finished.map((x) => x.title)).toEqual([STORY[0].title]);
     expect(res.career.story).toBe(1);
     res = advanceStory({ ...res.career, licences: ['A'], owned: ['bicycle', 'boda'] });
-    expect(res.career.story).toBe(3);
+    expect(res.career.story).toBe(2); // the papers come before the boda
+    res = advanceStory({ ...res.career, docs: ['smartdl', 'gear'] });
+    expect(res.career.story).toBe(4);
   });
 
   it('prices vehicles like the Nairobi market', () => {

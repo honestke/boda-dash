@@ -760,7 +760,7 @@ export function buildPerson(look: Look): Person {
  * Geometry for instanced pedestrians, split so legs and arms can swing.
  * Vertex colours darken the hair and shoes, so one instance colour tints the rest.
  */
-export function crowdGeometry(): { body: THREE.BufferGeometry; head: THREE.BufferGeometry; arm: THREE.BufferGeometry; leg: THREE.BufferGeometry } {
+export function crowdGeometry(): { body: THREE.BufferGeometry; head: THREE.BufferGeometry; arm: THREE.BufferGeometry; leg: THREE.BufferGeometry; shin: THREE.BufferGeometry } {
   const tint = (g: THREE.BufferGeometry, c: number) => {
     const n = g.attributes.position.count;
     const col = new Float32Array(n * 3).fill(c);
@@ -786,13 +786,13 @@ export function crowdGeometry(): { body: THREE.BufferGeometry; head: THREE.Buffe
     prep(new THREE.CapsuleGeometry(0.04, 0.22, 4, 8), compose(0, -0.45, 0.02)),
     prep(new THREE.SphereGeometry(0.045, 8, 6), compose(0, -0.62, 0.02), 0.8),
   ])!;
-  // Leg from the hip, with a dark shoe.
-  const leg = mergeGeometries([
-    prep(new THREE.CapsuleGeometry(0.068, 0.34, 4, 8), compose(0, -0.22, 0)),
-    prep(new THREE.CapsuleGeometry(0.055, 0.34, 4, 8), compose(0, -0.63, 0)),
-    prep(new THREE.CapsuleGeometry(0.045, 0.14, 4, 6).rotateX(Math.PI / 2), new THREE.Matrix4().compose(v3(0, -0.89, 0.05), new THREE.Quaternion(), v3(1.05, 0.75, 1)), 0.1),
+  // Thigh from the hip to the knee (0.44 m down); the shin and shoe hang from the knee so it can bend.
+  const leg = prep(new THREE.CapsuleGeometry(0.07, 0.34, 4, 10), compose(0, -0.22, 0));
+  const shin = mergeGeometries([
+    prep(new THREE.CapsuleGeometry(0.056, 0.34, 4, 10), compose(0, -0.2, 0)),
+    prep(new THREE.CapsuleGeometry(0.046, 0.15, 4, 8).rotateX(Math.PI / 2), new THREE.Matrix4().compose(v3(0, -0.45, 0.05), new THREE.Quaternion(), v3(1.05, 0.75, 1)), 0.1),
   ])!;
-  return { body, head, arm, leg };
+  return { body, head, arm, leg, shin };
 }
 
 // ---------- Traffic looks ----------

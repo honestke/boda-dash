@@ -10,6 +10,7 @@
     <title>Boda Dash: Nairobi</title>
   </head>
   <body>
+    <div id="rotate" class="rotate"><div>📱↻</div><p>Turn your phone sideways to drive</p></div>
     <canvas id="game"></canvas>
     <div id="speed-lines"></div>
     <div id="flash"></div>
@@ -55,6 +56,11 @@
         <canvas id="dial" class="dial" width="360" height="360" aria-label="Speed"></canvas>
         <div class="nitro"><span id="nitro-label">NITRO</span><div class="nitro-bar"><div id="nitro-fill"></div></div></div>
         <div id="hud-fuel" class="hud-fuel"><b id="fuel-icon">⛽</b><div><i id="fuel-fill"></i></div><span id="fuel-text"></span></div>
+      </div>
+
+      <div id="pump" class="pump" hidden>
+        <span id="pump-title"></span>
+        <div><button data-pump="5">+5 L</button><button data-pump="20">+20 L</button><button data-pump="999" id="pump-fill">Fill up</button></div>
       </div>
 
       <div class="side-buttons">

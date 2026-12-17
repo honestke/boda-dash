@@ -2,6 +2,7 @@ import type { Bike, UpgradeKey } from './logic';
 import { MAX_UPGRADE, UPGRADES, clockText, distance, upgradeCost } from './logic';
 import {
   type BuyMode,
+  type DocId,
   type Career,
   type DrivingTest,
   type Job,
@@ -10,6 +11,8 @@ import {
   type Offer,
   type VehicleId,
   COMMISSION,
+  DOCS,
+  cannotGetDoc,
   FOOD,
   FUEL_PRICE,
   RENT,
@@ -57,6 +60,7 @@ export interface PhoneActions {
   cancelTest(): void;
   refuel(litres: number): void;
   eat(food: string): void;
+  getDoc(id: DocId): void;
   callJerrycan(): void;
   useVehicle(id: VehicleId): void;
   buyUpgrade(key: UpgradeKey): void;
@@ -139,7 +143,7 @@ export class Phone {
   /** Offers your current vehicle can take, per app, for the badge on the HUD button. */
   pending(): number {
     const s = this.state();
-    return s.job ? 0 : s.offers.filter((o) => !cannotTake(o, s.career.vehicle)).length;
+    return s.job ? 0 : s.offers.filter((o) => !cannotTake(o, s.career.vehicle, s.career.docs)).length;
   }
 
   private go(app: AppId, push = true): void {
@@ -180,7 +184,7 @@ export class Phone {
     const job = s.job ? `${s.job.offer.id}:${s.job.phase}:${s.job.stop}` : '-';
     const minute = this.app === 'home' ? clockText(s.time) : '';
     const near = ['deliveries', 'rides', 'routes', 'cargo', 'fuel'].includes(this.app) ? Math.round(s.player.x / 50) + ':' + Math.round(s.player.z / 50) : '';
-    return [this.app, offerIds, job, s.career.wallet, s.career.vehicle, s.career.owned.join(), JSON.stringify(s.career.upgrades), JSON.stringify(s.settings), minute, near, s.career.licences.join(), JSON.stringify(s.career.loans), Math.round(s.career.fuel[s.career.vehicle] * 2), Math.round(s.career.energy / 5), s.career.story, s.nearStation, s.test ? s.test.index + ':' + s.test.score : '-'].join('|');
+    return [this.app, offerIds, job, s.career.wallet, s.career.vehicle, s.career.owned.join(), JSON.stringify(s.career.upgrades), JSON.stringify(s.settings), minute, near, s.career.licences.join(), s.career.docs.join(), JSON.stringify(s.career.loans), Math.round(s.career.fuel[s.career.vehicle] * 2), Math.round(s.career.energy / 5), s.career.story, s.nearStation, s.test ? s.test.index + ':' + s.test.score : '-'].join('|');
   }
 
   private render(s: PhoneState): string {
@@ -216,7 +220,7 @@ export class Phone {
 
   private renderHome(s: PhoneState): string {
     const counts: Partial<Record<JobType, number>> = {};
-    for (const o of s.offers) if (!cannotTake(o, s.career.vehicle)) counts[o.type] = (counts[o.type] ?? 0) + 1;
+    for (const o of s.offers) if (!cannotTake(o, s.career.vehicle, s.career.docs)) counts[o.type] = (counts[o.type] ?? 0) + 1;
     const apps = APPS.map((a) => {
       const n = a.jobs && !s.job ? counts[a.jobs] ?? 0 : 0;
       return `<button class="app" data-app="${a.id}"><span class="icon" style="background:${a.colour}">${a.icon}</span>${a.name}${n ? `<span class="count">${n}</span>` : ''}</button>`;
@@ -249,7 +253,7 @@ export class Phone {
       .filter((o) => o.type === type)
       .sort((a, b) => distance(s.player, a.from) - distance(s.player, b.from))
       .map((o) => {
-        const why = s.job ? 'Finish your current job first' : cannotTake(o, s.career.vehicle);
+        const why = s.job ? 'Finish your current job first' : cannotTake(o, s.career.vehicle, s.career.docs);
         const who = o.type === 'ride' ? ` · ${o.passengers} ${o.passengers === 1 ? 'passenger' : 'passengers'}` : '';
         const cut = COMMISSION[o.type] ? ` · you keep ${ksh(o.pay * (1 - COMMISSION[o.type]))}` : '';
         return `<div class="offer">
@@ -348,8 +352,15 @@ export class Phone {
         <p>Tested in a ${esc(VEHICLES[l.vehicle].name.toLowerCase())}. 5 checkpoints, 50 km/h limit, no collisions.</p>
         ${has ? '' : `<button data-test="${cls}" ${why || busy ? 'disabled' : ''}>${esc(why ?? busy ?? `Book test · ${ksh(l.fee)}`)}</button>`}</div>`;
     }).join('');
-    return `<div class="app-page"><div class="app-head" style="background:#0b6e4f"><h3>Leseni Driving School</h3><p>Lessons and tests. Licences: ${c.licences.join(', ')}</p></div>
-      <div class="app-body">${rows}</div></div>`;
+    const docs = (Object.keys(DOCS) as DocId[]).map((id) => {
+      const d = DOCS[id];
+      const has = c.docs.includes(id);
+      const why = cannotGetDoc(c, id);
+      return `<div class="vehicle ${has ? 'current' : ''}"><h4>${esc(d.name)} <small>${has ? '✓' : ksh(d.price)}</small></h4><p>${esc(d.why)}</p>
+        ${has ? '' : `<button data-doc="${id}" ${why ? 'disabled' : ''}>${esc(why ?? `Get it · ${ksh(d.price)}`)}</button>`}</div>`;
+    }).join('');
+    return `<div class="app-page"><div class="app-head" style="background:#0b6e4f"><h3>Leseni Driving School</h3><p>Lessons, tests and papers. Licences: ${c.licences.join(', ') || 'none yet'}</p></div>
+      <div class="app-body">${rows}<h4 style="margin:8px 4px 0">Papers and gear</h4>${docs}</div></div>`;
   }
 
   private renderStory(s: PhoneState): string {
@@ -421,7 +432,7 @@ export class Phone {
 
   private renderMap(): void {
     this.screen.innerHTML = `<div class="map-app"><canvas width="620" height="1000"></canvas>
-      <div class="map-zoom"><button data-zoom="1">+</button><button data-zoom="-1">−</button></div>
+      <div class="map-zoom"><button data-zoom="1">+</button><button data-zoom="-1">−</button><button data-zoom="0" title="Whole map">🌍</button></div>
       <span class="map-credit">© OpenStreetMap contributors</span></div>`;
   }
 
@@ -437,7 +448,7 @@ export class Phone {
       const rest = o.type === 'route' ? o.stops.slice(s.job.stop) : [jobTarget(s.job)];
       rest.forEach((p, i) => points.push({ p, colour: i === 0 ? '#ffd23f' : '#b48cff' }));
     } else {
-      for (const o of s.offers) if (!cannotTake(o, s.career.vehicle)) points.push({ p: o.from, colour: '#ff6b1a' });
+      for (const o of s.offers) if (!cannotTake(o, s.career.vehicle, s.career.docs)) points.push({ p: o.from, colour: '#ff6b1a' });
     }
     for (const p of s.stations) points.push({ p, colour: '#e2231a' });
     drawPhoneMap(canvas, s.map, s.player, points, 1.4 * this.zoom);
@@ -459,11 +470,12 @@ export class Phone {
     else if (d.canceltest !== undefined) this.actions.cancelTest();
     else if (d.refuel) this.actions.refuel(Number(d.refuel));
     else if (d.eat) this.actions.eat(d.eat);
+    else if (d.doc) this.actions.getDoc(d.doc as DocId);
     else if (d.jerrycan !== undefined) this.actions.callJerrycan();
     else if (d.use) this.actions.useVehicle(d.use as VehicleId);
     else if (d.upgrade) this.actions.buyUpgrade(d.upgrade as UpgradeKey);
     else if (d.zoom) {
-      this.zoom = Math.min(4, Math.max(0.35, this.zoom * (Number(d.zoom) > 0 ? 1.5 : 1 / 1.5)));
+      this.zoom = Number(d.zoom) === 0 ? (this.zoom < 0.1 ? 1 : 0.008) : Math.min(4, Math.max(0.008, this.zoom * (Number(d.zoom) > 0 ? 1.6 : 1 / 1.6)));
       this.drawMap();
       return;
     }

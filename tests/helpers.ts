@@ -37,5 +37,5 @@ export function gridMap(n = 4, cell = 100, width = 10): MapData {
 }
 
 export function nairobiMap(): MapData {
-  return JSON.parse(readFileSync(new URL('../public/maps/nairobi-cbd.json', import.meta.url), 'utf8')) as MapData;
+  return JSON.parse(readFileSync(new URL('./fixtures/nairobi-cbd.json', import.meta.url), 'utf8')) as MapData;
 }
