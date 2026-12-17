@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { type Vec2, distance, makeRng } from './logic';
 import { type World, pointAt } from './world';
+import { crowdGeometry } from './models';
 
 // ---------- Particles ----------
 
@@ -99,17 +100,22 @@ interface Walker {
   phase: number;
 }
 
-const SKIN = [0x5a3825, 0x6e4530, 0x8d5a3b, 0x3f2a1d, 0xa8754f];
-const CLOTHES = [0xd7263d, 0x2a5aa8, 0xffb800, 0x2f6b3a, 0xf4f4f4, 0x7b2dff, 0x1f2a36, 0xff5a1f, 0x00b3a4, 0x9c6b3c];
+const SKIN = [0x5a3825, 0x6e4530, 0x8d5a3b, 0x3f2a1d, 0xa8754f, 0x4a2e1f];
+const TOPS = [0xd7263d, 0x2a5aa8, 0xffb800, 0x2f6b3a, 0xf4f4f4, 0x7b2dff, 0x1f2a36, 0xff5a1f, 0x00b3a4, 0x9c6b3c, 0xe8d9c0, 0x3c3c3c];
+const BOTTOMS = [0x2e3a59, 0x1f1f22, 0x4a4136, 0x5c5f63, 0x283a2e, 0x6b5a45, 0x7a1f3d];
 
 /** People walking the pavements of real streets near the player. They jump clear of vehicles. */
 export class Crowd {
   readonly group = new THREE.Group();
   private walkers: Walker[] = [];
-  private bodies: THREE.InstancedMesh;
-  private heads: THREE.InstancedMesh;
+  private body: THREE.InstancedMesh;
+  private head: THREE.InstancedMesh;
+  private arms: THREE.InstancedMesh;
   private legs: THREE.InstancedMesh;
+  private base = new THREE.Matrix4();
   private m = new THREE.Matrix4();
+  private joint = new THREE.Matrix4();
+  private swing = new THREE.Matrix4();
   private q = new THREE.Quaternion();
   private up = new THREE.Vector3(0, 1, 0);
   private one = new THREE.Vector3(1, 1, 1);
@@ -121,19 +127,29 @@ export class Crowd {
     this.rng = makeRng(seed);
     this.streets = world.edges.filter((e) => e.length > 20 && e.kind !== 'service').map((e) => e.id);
     for (let i = 0; i < count; i++) this.walkers.push(this.spawn(near, 0, 180));
-    const mat = () => new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.8 });
-    this.bodies = new THREE.InstancedMesh(new THREE.BoxGeometry(0.46, 0.7, 0.3), mat(), count);
-    this.legs = new THREE.InstancedMesh(new THREE.BoxGeometry(0.36, 0.75, 0.22), mat(), count);
-    this.heads = new THREE.InstancedMesh(new THREE.SphereGeometry(0.17, 10, 8), mat(), count);
+    const geo = crowdGeometry();
+    const mat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.8, vertexColors: true });
+    this.body = new THREE.InstancedMesh(geo.body, mat, count);
+    this.head = new THREE.InstancedMesh(geo.head, mat, count);
+    this.arms = new THREE.InstancedMesh(geo.arm, mat, count * 2);
+    this.legs = new THREE.InstancedMesh(geo.leg, mat, count * 2);
     const c = new THREE.Color();
+    const pick = (a: number[]) => a[Math.floor(this.rng() * a.length)];
     for (let i = 0; i < count; i++) {
-      this.bodies.setColorAt(i, c.setHex(CLOTHES[Math.floor(this.rng() * CLOTHES.length)]));
-      this.legs.setColorAt(i, c.setHex(this.rng() < 0.5 ? 0x2e3a59 : 0x3b3b3b));
-      this.heads.setColorAt(i, c.setHex(SKIN[Math.floor(this.rng() * SKIN.length)]));
+      const top = pick(TOPS);
+      const bottom = pick(BOTTOMS);
+      this.body.setColorAt(i, c.setHex(top));
+      this.head.setColorAt(i, c.setHex(pick(SKIN)));
+      for (const k of [0, 1]) {
+        this.arms.setColorAt(i * 2 + k, c.setHex(top));
+        this.legs.setColorAt(i * 2 + k, c.setHex(bottom));
+      }
     }
-    this.bodies.castShadow = true;
-    for (const m of [this.bodies, this.legs, this.heads]) m.frustumCulled = false;
-    this.group.add(this.bodies, this.legs, this.heads);
+    for (const m of [this.body, this.head, this.arms, this.legs]) {
+      m.frustumCulled = false;
+      m.castShadow = true;
+    }
+    this.group.add(this.body, this.head, this.arms, this.legs);
   }
 
   private spawn(near: Vec2, min: number, max: number): Walker {
@@ -146,10 +162,17 @@ export class Crowd {
       if (d < min || d > max) continue;
       return {
         edge: id, side: this.rng() < 0.5 ? 1 : -1, s, dir: this.rng() < 0.5 ? 1 : -1,
-        speed: 1.1 + this.rng() * 0.7, dodge: 0, hop: 0, phase: this.rng() * 10,
+        speed: 1.1 + this.rng() * 0.6, dodge: 0, hop: 0, phase: this.rng() * 10,
       };
     }
     return { edge: this.streets[0], side: 1, s: 0, dir: 1, speed: 1.2, dodge: 0, hop: 0, phase: 0 };
+  }
+
+  private limb(mesh: THREE.InstancedMesh, index: number, x: number, y: number, angle: number): void {
+    this.joint.makeTranslation(x, y, 0);
+    this.swing.makeRotationX(angle);
+    this.m.copy(this.base).multiply(this.joint).multiply(this.swing);
+    mesh.setMatrixAt(index, this.m);
   }
 
   update(dt: number, t: number, player: Vec2, playerSpeed: number): void {
@@ -169,23 +192,28 @@ export class Crowd {
         w.dir = (w.dir * -1) as 1 | -1;
         w.s = Math.max(0, Math.min(e.length, w.s));
       }
-      const bob = Math.abs(Math.sin((t + w.phase) * 7)) * 0.06 * (1 - w.dodge);
-      const jump = Math.sin(w.hop * Math.PI) * 0.5;
+      const stride = near ? 0 : 1;
+      const phase = (t + w.phase) * w.speed * 5.2;
+      const swing = Math.sin(phase) * 0.42 * stride;
+      const bob = Math.abs(Math.cos(phase)) * 0.03 * stride;
+      const jump = Math.sin(w.hop * Math.PI) * 0.45;
       this.q.setFromAxisAngle(this.up, p.heading + (w.dir < 0 ? Math.PI : 0));
-      const base = 0.15 + bob + jump;
-      this.legs.setMatrixAt(i, this.m.compose(this.v.set(p.x, base + 0.38, p.z), this.q, this.one));
-      this.bodies.setMatrixAt(i, this.m.compose(this.v.set(p.x, base + 1.1, p.z), this.q, this.one));
-      this.heads.setMatrixAt(i, this.m.compose(this.v.set(p.x, base + 1.65, p.z), this.q, this.one));
+      this.base.compose(this.v.set(p.x, 0.15 + bob + jump, p.z), this.q, this.one);
+      this.m.copy(this.base).multiply(this.joint.makeTranslation(0, 0.92, 0));
+      this.body.setMatrixAt(i, this.m);
+      this.m.copy(this.base).multiply(this.joint.makeTranslation(0, 1.42, 0));
+      this.head.setMatrixAt(i, this.m);
+      const arm = near ? -1.2 : -swing * 0.8; // arms up when jumping clear
+      this.limb(this.arms, i * 2, -0.2, 1.4, arm);
+      this.limb(this.arms, i * 2 + 1, 0.2, 1.4, near ? -1.2 : swing * 0.8);
+      this.limb(this.legs, i * 2, -0.09, 0.92, swing);
+      this.limb(this.legs, i * 2 + 1, 0.09, 0.92, -swing);
     });
-    this.bodies.instanceMatrix.needsUpdate = true;
-    this.legs.instanceMatrix.needsUpdate = true;
-    this.heads.instanceMatrix.needsUpdate = true;
+    for (const m of [this.body, this.head, this.arms, this.legs]) m.instanceMatrix.needsUpdate = true;
   }
 
   dispose(): void {
-    for (const m of [this.bodies, this.legs, this.heads]) {
-      m.geometry.dispose();
-      (m.material as THREE.Material).dispose();
-    }
+    for (const m of [this.body, this.head, this.arms, this.legs]) m.geometry.dispose();
+    (this.body.material as THREE.Material).dispose();
   }
 }

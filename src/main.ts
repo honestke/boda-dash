@@ -3,6 +3,8 @@ import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { GTAOPass } from 'three/addons/postprocessing/GTAOPass.js';
+import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import './style.css';
 import {
   type Bike,
@@ -33,15 +35,29 @@ import {
 } from './world';
 import {
   type Career,
+  type DrivingTest,
   type Job,
   type Offer,
   type Streak,
   type VehicleId,
   VEHICLES,
+  APP_NAMES,
+  FUEL_PRICE,
+  JERRYCAN,
+  LICENCES,
   addMoney,
+  afterCommission,
   buyVehicle,
+  canSitTest,
+  cannotBuy,
   cannotTake,
+  fuelUsed,
+  jobLoad,
   jobTarget,
+  payOffLoan,
+  settleDays,
+  startTest,
+  stepTest,
   newCareer,
   rating,
   refreshOffers,
@@ -57,6 +73,9 @@ import {
   buildCar,
   buildCity,
   buildMarker,
+  buildStations,
+  pickStations,
+  type Station,
   buildPlayerVehicle,
   createEnvironment,
   setCarLights,
@@ -75,7 +94,8 @@ interface Save {
   pos: Bike | null;
 }
 
-const SAVE_KEY = 'boda-dash:nairobi:v1';
+// v2: realistic economy (loans, licences, fuel). Older saves start a fresh career.
+const SAVE_KEY = 'boda-dash:nairobi:v2';
 const touchDevice = window.matchMedia('(pointer: coarse)').matches;
 const DEFAULT_SETTINGS: Settings = { camera: 'chase', quality: touchDevice ? 'low' : 'high', showFps: false, sound: true };
 
@@ -84,7 +104,7 @@ function loadSave(): Save {
     const raw = JSON.parse(localStorage.getItem(SAVE_KEY) ?? 'null') as Partial<Save> | null;
     if (raw?.career) {
       const fresh = newCareer();
-      const career: Career = { ...fresh, ...raw.career, upgrades: { ...fresh.upgrades, ...raw.career.upgrades } };
+      const career: Career = { ...fresh, ...raw.career, upgrades: { ...fresh.upgrades, ...raw.career.upgrades }, fuel: { ...fresh.fuel, ...raw.career.fuel } };
       for (const id of Object.keys(career.upgrades) as VehicleId[]) career.upgrades[id] = { ...NO_UPGRADES, ...career.upgrades[id] };
       return { career, settings: { ...DEFAULT_SETTINGS, ...raw.settings }, time: Number(raw.time) || 0, pos: raw.pos ?? null };
     }
@@ -98,8 +118,9 @@ const save = loadSave();
 let career = save.career;
 const settings = save.settings;
 
+let resetting = false;
 function persist(): void {
-  if (mode === 'loading') return; // nothing real to save yet
+  if (mode === 'loading' || resetting) return; // nothing real to save, or the save is being wiped
   localStorage.setItem(SAVE_KEY, JSON.stringify({ career, settings, time: gameTime, pos: player } satisfies Save));
 }
 
@@ -107,30 +128,67 @@ function persist(): void {
 
 const high = settings.quality === 'high';
 const canvas = document.querySelector<HTMLCanvasElement>('#game')!;
-const renderer = new THREE.WebGLRenderer({ canvas, antialias: high, powerPreference: 'high-performance' });
-renderer.setPixelRatio(Math.min(window.devicePixelRatio, high ? 2 : 1));
-renderer.shadowMap.enabled = high;
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: !high, powerPreference: 'high-performance' });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, high ? 2 : 1.25));
+renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-renderer.toneMapping = THREE.ACESFilmicToneMapping;
-renderer.toneMappingExposure = 0.75;
+// AgX gives a filmic, photographic response: highlights roll off instead of clipping.
+renderer.toneMapping = THREE.AgXToneMapping;
+renderer.toneMappingExposure = 0.95;
 
 const scene = new THREE.Scene();
-const camera = new THREE.PerspectiveCamera(62, 1, 0.1, 4000);
-const env = createEnvironment(scene, renderer);
-if (!high) env.sun.castShadow = false;
+const camera = new THREE.PerspectiveCamera(58, 1, 0.1, 4000);
+const env = createEnvironment(scene, renderer, settings.quality);
 
-const composer = new EffectComposer(renderer);
+/** Film-style finish: gentle contrast curve, vignette and fine grain. */
+const GradeShader = {
+  uniforms: { tDiffuse: { value: null }, time: { value: 0 }, res: { value: new THREE.Vector2(1, 1) } },
+  vertexShader: 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
+  fragmentShader: `
+    uniform sampler2D tDiffuse; uniform float time; uniform vec2 res; varying vec2 vUv;
+    void main() {
+      vec4 c = texture2D(tDiffuse, vUv);
+      vec3 x = c.rgb;
+      x = mix(x, x * x * (3.0 - 2.0 * x), 0.2);
+      float l = dot(x, vec3(0.2126, 0.7152, 0.0722));
+      x = mix(vec3(l), x, 1.08);
+      vec2 d = (vUv - 0.5) * vec2(1.0, 0.8);
+      x *= mix(0.7, 1.0, smoothstep(0.8, 0.2, length(d)));
+      float n = fract(sin(dot(vUv * res + time, vec2(12.9898, 78.233))) * 43758.5453);
+      x += (n - 0.5) * 0.02;
+      gl_FragColor = vec4(x, c.a);
+    }`,
+};
+
+// High quality: multisampled HDR buffer, ambient occlusion, bloom and grading.
+const composer = new EffectComposer(renderer, new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, samples: 4 }));
 composer.addPass(new RenderPass(scene, camera));
-const bloom = new UnrealBloomPass(new THREE.Vector2(256, 256), 0.3, 0.4, 1.0);
-bloom.enabled = high;
+const ao = new GTAOPass(scene, camera, 1, 1);
+ao.output = GTAOPass.OUTPUT.Default;
+ao.blendIntensity = 0.85;
+ao.updateGtaoMaterial({ radius: 1.6, distanceExponent: 1.5, thickness: 1.5, scale: 1, samples: 12 });
+composer.addPass(ao);
+const bloom = new UnrealBloomPass(new THREE.Vector2(256, 256), 0.3, 0.5, 1.0);
 composer.addPass(bloom);
 composer.addPass(new OutputPass());
+const grade = new ShaderPass(GradeShader);
+composer.addPass(grade);
+
+function draw(dt: number): void {
+  grade.uniforms.time.value = (grade.uniforms.time.value + dt) % 100;
+  if (high) composer.render(dt);
+}
 
 function resize(): void {
   const w = window.innerWidth;
   const h = window.innerHeight;
   renderer.setSize(w, h, false);
-  composer.setSize(w, h);
+  if (high) {
+    composer.setSize(w, h);
+    const pr = renderer.getPixelRatio();
+    ao.setSize(w * pr, h * pr);
+    grade.uniforms.res.value.set(w * pr, h * pr);
+  }
   camera.aspect = w / h;
   camera.updateProjectionMatrix();
 }
@@ -159,8 +217,10 @@ const hud = {
   toast: $('toast'),
   notice: $('notice'),
   street: $('street'),
-  speed: $('speed'),
   nitro: $('nitro-fill'),
+  fuel: $('hud-fuel'),
+  fuelFill: $('fuel-fill'),
+  fuelText: $('fuel-text'),
   phoneDot: $('phone-dot'),
   speedLines: $('speed-lines'),
   flash: $('flash'),
@@ -234,12 +294,13 @@ const TRAFFIC = high ? 55 : 30;
 const WALKERS = high ? 120 : 50;
 
 const KIND_COLOUR: Record<string, number> = { standard: 0x37d67a, express: 0xff3d6e, fragile: 0x3db8ff, ride: 0xffd23f, route: 0xb48cff };
-const EYES: Record<VehicleId, [number, number, number]> = { boda: [0, 1.95, 0.15], saloon: [-0.42, 1.28, 0.1], matatu: [-0.42, 2.0, 1.6] };
-const CHASE: Record<VehicleId, [number, number]> = { boda: [7, 3.4], saloon: [8.5, 3.6], matatu: [11.5, 4.8] };
+const EYES: Record<VehicleId, [number, number, number]> = { boda: [0, 1.72, 0.12], saloon: [-0.4, 1.17, 0.15], pickup: [-0.4, 1.42, 0.35], matatu: [-0.4, 1.68, 1.4] };
+const CHASE: Record<VehicleId, [number, number]> = { boda: [5.2, 2.2], saloon: [7, 2.6], pickup: [8, 3], matatu: [9.5, 3.6] };
 
 function setVehicle(id: VehicleId): void {
   if (vehicle) scene.remove(vehicle.root);
   vehicle = buildPlayerVehicle(id);
+  driving = id;
   eye = new THREE.Object3D();
   eye.position.set(...EYES[id]);
   vehicle.tilt.add(eye);
@@ -263,6 +324,7 @@ function updateCargo(): void {
   const o = job.offer;
   if (o.type === 'delivery') vehicle.setCargo(job.phase === 'dropoff' ? (o.kind === 'standard' ? 'parcel' : (o.kind as 'express' | 'fragile')) : null, 0);
   else if (o.type === 'ride') vehicle.setCargo(null, job.phase === 'dropoff' ? o.passengers : 0);
+  else if (o.type === 'cargo') vehicle.setCargo(job.phase === 'dropoff' ? 'cargo' : null, 0);
   else vehicle.setCargo(null, Math.min(8, job.aboard));
 }
 
@@ -271,10 +333,13 @@ function updateCargo(): void {
 async function load(): Promise<void> {
   const fill = $('load-fill');
   const text = $('load-text');
+  let mark = performance.now();
   const step = async (pct: number, msg: string) => {
+    if (import.meta.env.DEV) console.debug(`[load] ${Math.round(performance.now() - mark)} ms before: ${msg}`);
     fill.style.width = `${pct}%`;
     text.textContent = msg;
     await new Promise((r) => setTimeout(r, 30));
+    mark = performance.now();
   };
   await step(10, 'Downloading the Nairobi street map…');
   const res = await fetch(`${import.meta.env.BASE_URL}maps/nairobi-cbd.json`);
@@ -284,6 +349,9 @@ async function load(): Promise<void> {
   await step(55, 'Raising 1,500 buildings…');
   cityView = buildCity(world, settings.quality);
   scene.add(cityView.group);
+  stations = pickStations(world, 6);
+  stationView = buildStations(stations, FUEL_PRICE.petrol, FUEL_PRICE.diesel);
+  scene.add(stationView.group);
   await step(75, 'Drawing the map…');
   mapImage = new MapImage(world);
   minimap.map = mapImage;
@@ -305,7 +373,7 @@ function spawnCars(): void {
   carGroup.clear();
   cars = spawnTraffic(trafficRng, world, TRAFFIC, player);
   carModels = cars.map((c) => {
-    const m = buildCar(c.kind);
+    const m = buildCar(c.kind, high);
     m.root.position.set(c.x, 0, c.z);
     m.root.rotation.y = c.heading;
     carGroup.add(m.root);
@@ -356,6 +424,124 @@ document.querySelectorAll<HTMLButtonElement>('[data-touch]').forEach((btn) => {
   btn.addEventListener('pointerleave', set(false));
 });
 
+// On-screen steering wheel: drag it round; it springs back to centre when let go.
+const WHEEL_LOCK = 135; // degrees either way
+let wheelSteer = 0;
+{
+  const wheel = $('wheel');
+  const rim = wheel.querySelector<HTMLElement>('.wheel-rim')!;
+  let grab: { id: number; start: number; base: number } | null = null;
+  let angle = 0;
+  const pointerAngle = (e: PointerEvent) => {
+    const r = wheel.getBoundingClientRect();
+    return (Math.atan2(e.clientY - (r.top + r.height / 2), e.clientX - (r.left + r.width / 2)) * 180) / Math.PI;
+  };
+  const show = (a: number) => {
+    angle = Math.max(-WHEEL_LOCK, Math.min(WHEEL_LOCK, a));
+    rim.style.transform = `rotate(${angle}deg)`;
+    wheelSteer = -angle / WHEEL_LOCK; // turning clockwise steers right
+  };
+  wheel.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    wheel.setPointerCapture(e.pointerId);
+    grab = { id: e.pointerId, start: pointerAngle(e), base: angle };
+    wheel.classList.add('held');
+  });
+  wheel.addEventListener('pointermove', (e) => {
+    if (!grab || e.pointerId !== grab.id) return;
+    let d = pointerAngle(e) - grab.start;
+    d = ((d + 540) % 360) - 180; // shortest way round
+    show(grab.base + d);
+    // Re-anchor so the wheel can be turned past half a turn.
+    grab.start = pointerAngle(e);
+    grab.base = angle;
+  });
+  const release = (e: PointerEvent) => {
+    if (!grab || e.pointerId !== grab.id) return;
+    grab = null;
+    wheel.classList.remove('held');
+    show(0);
+  };
+  wheel.addEventListener('pointerup', release);
+  wheel.addEventListener('pointercancel', release);
+}
+
+// Speedometer dial, redrawn only when the reading changes.
+const dial = $('dial') as unknown as HTMLCanvasElement;
+const dialCtx = dial.getContext('2d')!;
+let dialKey = '';
+function drawDial(kmh: number, top: number, nitroFrac: number, boost: boolean): void {
+  const key = `${Math.round(kmh)}|${top}|${Math.round(nitroFrac * 40)}|${boost}`;
+  if (key === dialKey) return;
+  dialKey = key;
+  const g = dialCtx;
+  const s = dial.width;
+  const c = s / 2;
+  const r = s * 0.42;
+  const a0 = Math.PI * 0.75;
+  const a1 = Math.PI * 2.25;
+  const at = (v: number) => a0 + (a1 - a0) * Math.min(1.1, v / top);
+  g.clearRect(0, 0, s, s);
+  g.fillStyle = 'rgba(12,12,16,0.62)';
+  g.beginPath();
+  g.arc(c, c, r + s * 0.06, 0, Math.PI * 2);
+  g.fill();
+  // Ticks and numbers.
+  g.lineCap = 'round';
+  const step = top <= 120 ? 10 : 20;
+  for (let v = 0; v <= top; v += step / 2) {
+    const a = at(v);
+    const major = v % step === 0;
+    const red = v > top * 0.85;
+    g.strokeStyle = red ? '#ff4d6a' : 'rgba(255,255,255,0.85)';
+    g.lineWidth = major ? s * 0.012 : s * 0.006;
+    g.beginPath();
+    g.moveTo(c + Math.cos(a) * r, c + Math.sin(a) * r);
+    g.lineTo(c + Math.cos(a) * (r - (major ? s * 0.05 : s * 0.028)), c + Math.sin(a) * (r - (major ? s * 0.05 : s * 0.028)));
+    g.stroke();
+    if (major && v % (step * 2) === 0) {
+      g.fillStyle = 'rgba(255,255,255,0.8)';
+      g.font = `600 ${s * 0.055}px system-ui, sans-serif`;
+      g.textAlign = 'center';
+      g.textBaseline = 'middle';
+      g.fillText(String(v), c + Math.cos(a) * (r - s * 0.1), c + Math.sin(a) * (r - s * 0.1));
+    }
+  }
+  // Speed arc.
+  g.strokeStyle = boost ? '#2de2e6' : '#ffd23f';
+  g.lineWidth = s * 0.018;
+  g.beginPath();
+  g.arc(c, c, r + s * 0.025, a0, at(kmh));
+  g.stroke();
+  // Nitro arc along the bottom.
+  g.strokeStyle = 'rgba(255,255,255,0.15)';
+  g.lineWidth = s * 0.02;
+  g.beginPath();
+  g.arc(c, c, r * 0.62, Math.PI * 0.3, Math.PI * 0.7);
+  g.stroke();
+  g.strokeStyle = '#2de2e6';
+  g.beginPath();
+  g.arc(c, c, r * 0.62, Math.PI * 0.7 - Math.PI * 0.4 * nitroFrac, Math.PI * 0.7);
+  g.stroke();
+  // Needle.
+  const a = at(kmh);
+  g.strokeStyle = '#ff3d6e';
+  g.lineWidth = s * 0.016;
+  g.beginPath();
+  g.moveTo(c - Math.cos(a) * s * 0.04, c - Math.sin(a) * s * 0.04);
+  g.lineTo(c + Math.cos(a) * (r - s * 0.03), c + Math.sin(a) * (r - s * 0.03));
+  g.stroke();
+  // Readout.
+  g.fillStyle = '#fff';
+  g.textAlign = 'center';
+  g.textBaseline = 'middle';
+  g.font = `italic 800 ${s * 0.2}px system-ui, sans-serif`;
+  g.fillText(String(Math.round(kmh)), c, c + s * 0.12);
+  g.font = `600 ${s * 0.05}px system-ui, sans-serif`;
+  g.fillStyle = 'rgba(255,255,255,0.7)';
+  g.fillText('km/h', c, c + s * 0.25);
+}
+
 function readControls(): { throttle: number; steer: number; boost: boolean } {
   if (phone.isOpen && !touchDevice) {
     // Typing in the phone should not drive the bike, but keep coasting.
@@ -368,7 +554,7 @@ function readControls(): { throttle: number; steer: number; boost: boolean } {
   const right = k('KeyD', 'ArrowRight') || touch.right;
   return {
     throttle: (gas ? 1 : 0) - (brake ? 1 : 0),
-    steer: (left ? 1 : 0) - (right ? 1 : 0),
+    steer: Math.max(-1, Math.min(1, (left ? 1 : 0) - (right ? 1 : 0) + wheelSteer)),
     boost: k('ShiftLeft', 'ShiftRight', 'KeyN') || touch.boost,
   };
 }
@@ -377,10 +563,10 @@ function readControls(): { throttle: number; steer: number; boost: boolean } {
 
 const phone = new Phone(
   $('phone'),
-  () => ({ career, offers, job, player, time: gameTime, settings, map: mapImage }),
+  () => ({ career, offers, job, player, time: gameTime, settings, map: mapImage, test, nearStation: stationHere()?.brand ?? null, stations }),
   {
     accept(offer) {
-      const why = job ? 'Finish your current job first' : cannotTake(offer, career.vehicle);
+      const why = test ? 'Finish your driving test first' : job ? 'Finish your current job first' : cannotTake(offer, career.vehicle);
       if (why) return toast(why, 'bad');
       job = startJob(offer);
       offers = offers.filter((o) => o.id !== offer.id);
@@ -397,17 +583,74 @@ const phone = new Phone(
       toast('Job cancelled', 'bad');
       persist();
     },
-    buyVehicle(id) {
-      const next = buyVehicle(career, id, gameTime);
+    buyVehicle(id, how) {
+      if (job || test) return toast('Finish what you are doing first', 'bad');
+      const why = cannotBuy(career, id, how);
+      if (why) return toast(why, 'bad');
+      const next = buyVehicle(career, id, gameTime, how);
       if (!next) return;
       career = next;
       sound.cash();
       setVehicle(id);
-      toast(`You bought a ${VEHICLES[id].name.toLowerCase()}!`, 'good');
+      toast(how === 'loan' ? `Financed: ${VEHICLES[id].name}. Repayments start at midnight.` : `You bought a ${VEHICLES[id].name}!`, 'good');
+      if (career.fuel[id] < 1) notice('Empty tank', ' Dealers hand over vehicles on reserve. Find a petrol station (⛽) before you run dry.');
       persist();
     },
+    payOffLoan(id) {
+      const next = payOffLoan(career, id, gameTime);
+      if (!next) return toast('Not enough money', 'bad');
+      career = next;
+      sound.cash();
+      toast('Loan cleared! The logbook is yours.', 'good');
+      persist();
+    },
+    bookTest(cls) {
+      if (job || test) return;
+      const why = canSitTest(career, cls);
+      if (why) return toast(why, 'bad');
+      const l = LICENCES[cls];
+      career = addMoney(career, -l.fee, `Driving school: class ${cls}`, gameTime);
+      test = startTest(cls, rng, world.spots, player);
+      setVehicle(l.vehicle);
+      sound.click();
+      togglePhone(false);
+      notice(`Class ${cls} test`, ' Drive through each green checkpoint. Stop fully at red STOP points. Keep under 50 km/h and hit nothing.');
+      persist();
+    },
+    cancelTest() {
+      if (!test) return;
+      endTest();
+      toast('Test abandoned. The fee is not refunded.', 'bad');
+    },
+    refuel(litres) {
+      const at = stationHere();
+      if (!at) return toast('Stop at a petrol station first', 'bad');
+      const v = VEHICLES[career.vehicle];
+      const price = FUEL_PRICE[v.fuel];
+      const l = Math.min(v.tank - career.fuel[career.vehicle], litres, Math.floor((career.wallet / price) * 10) / 10);
+      if (l <= 0.05) return toast(career.wallet < price ? 'Not enough money' : 'Tank is full', 'bad');
+      const cost = Math.round(l * price);
+      career = addMoney(career, -cost, `${at.brand}: ${l.toFixed(1)} L ${v.fuel}`, gameTime);
+      career = { ...career, fuel: { ...career.fuel, [career.vehicle]: career.fuel[career.vehicle] + l } };
+      fuelWarned = false;
+      sound.cash();
+      toast(`+${l.toFixed(1)} L · KSh ${cost.toLocaleString()}`, 'good');
+      persist();
+    },
+    callJerrycan() {
+      const v = VEHICLES[career.vehicle];
+      const cost = Math.round(JERRYCAN.fee + JERRYCAN.litres * FUEL_PRICE[v.fuel]);
+      if (career.wallet < cost) return toast('Not enough money', 'bad');
+      const l = Math.min(JERRYCAN.litres, v.tank - career.fuel[career.vehicle]);
+      career = addMoney(career, -cost, `Jerrycan delivery: ${l.toFixed(1)} L`, gameTime);
+      career = { ...career, fuel: { ...career.fuel, [career.vehicle]: career.fuel[career.vehicle] + l } };
+      fuelWarned = false;
+      toast(`A rider brought ${l.toFixed(1)} L`, 'good');
+      persist();
+    },
+
     useVehicle(id) {
-      if (job || !career.owned.includes(id)) return;
+      if (job || test || !career.owned.includes(id)) return;
       career = { ...career, vehicle: id };
       setVehicle(id);
       persist();
@@ -469,6 +712,7 @@ document.querySelectorAll('[data-settings]').forEach((b) =>
 );
 document.querySelector('[data-settings-done]')!.addEventListener('click', () => show(settingsReturn));
 document.querySelector('[data-reset]')!.addEventListener('click', () => {
+  resetting = true; // stop the reload from saving the old career again
   localStorage.removeItem(SAVE_KEY);
   location.reload();
 });
@@ -496,7 +740,7 @@ function play(): void {
   last = performance.now();
   if (!offers.length) refreshJobs();
   if (career.trips === 0 && !job) {
-    notice('Welcome to Nairobi!', ' Open your phone (📱 or Tab) and take a parcel job in the Haraka app.');
+    notice('Welcome to Nairobi!', ` Your boda is on a loan: KSh ${career.loans[0]?.daily ?? 0} a day, taken at midnight. Fuel costs money too. Open your phone (📱 or Tab) and take a parcel in the Haraka app.`);
   }
 }
 
@@ -523,9 +767,94 @@ function refreshJobs(): void {
   const mine = res.added.filter((o) => !before.has(o.id) && !cannotTake(o, career.vehicle));
   if (mine.length) {
     const o = mine[0];
-    const app = o.type === 'delivery' ? 'Haraka' : o.type === 'ride' ? 'Safiri' : 'Stage';
-    notice(`${app}: new ${o.type === 'route' ? 'route' : o.type === 'ride' ? 'ride request' : 'order'}`, ` ${o.title} · KSh ${o.pay.toLocaleString()}`);
+    const app = APP_NAMES[o.type];
+    notice(`${app}: new ${o.type === 'route' ? 'route' : o.type === 'ride' ? 'ride request' : o.type === 'cargo' ? 'load' : 'order'}`, ` ${o.title} · KSh ${o.pay.toLocaleString()}`);
     sound.ping();
+  }
+}
+
+// ---------- Fuel, days, loans and driving tests ----------
+
+let stations: Station[] = [];
+let stationView: { group: THREE.Group; setNight(n: number): void } | null = null;
+let test: DrivingTest | null = null;
+let driving: VehicleId = career.vehicle; // differs from career.vehicle during a driving test
+let fuelWarned = false;
+let dayTimer = 0;
+
+function drivingStats() {
+  const ups = test ? NO_UPGRADES : career.upgrades[driving];
+  return vehicleStats(driving, ups, jobLoad(job));
+}
+
+/** The forecourt you are stopped at, if any. */
+function stationHere(): Station | null {
+  if (Math.abs(player.speed) > 1) return null;
+  return stations.find((s) => distance(s, player) < 14) ?? null;
+}
+
+function burnFuel(metres: number, throttle: number, boost: boolean, dt: number): void {
+  if (test) return; // the school car is fuelled by the school
+  const id = career.vehicle;
+  const spec = VEHICLES[id];
+  const left = Math.max(0, career.fuel[id] - fuelUsed(id, metres, throttle, boost, dt));
+  career.fuel = { ...career.fuel, [id]: left };
+  if (left <= 0 && !fuelWarned) {
+    fuelWarned = true;
+    sound.fail();
+    notice('Out of fuel!', ' Push it to a petrol station, or open Mafuta on your phone and call a rider with a jerrycan.');
+  } else if (left < spec.tank * 0.15 && left > 0 && !fuelWarned) {
+    fuelWarned = true;
+    toast('Fuel low: find a petrol station ⛽', 'bad');
+  }
+}
+
+function handleDays(): void {
+  const res = settleDays(career, gameTime);
+  if (res.career === career || !res.events.length) {
+    career = res.career;
+    return;
+  }
+  const had = career.vehicle;
+  career = res.career;
+  let paid = 0;
+  for (const e of res.events) {
+    if (e.type === 'paid') paid += e.amount;
+    else if (e.type === 'missed') toast(`Missed ${e.loan.lender} payment! Arrears KSh ${e.loan.arrears.toLocaleString()}`, 'bad');
+    else if (e.type === 'repossessed') {
+      sound.fail();
+      notice('Repossessed', ` ${e.vehicle} taken back by the lender after 3 missed payments.`);
+    }
+  }
+  if (paid) toast(`Midnight: KSh ${paid.toLocaleString()} for loans and running costs`);
+  if (career.vehicle !== had && !test) setVehicle(career.vehicle);
+  persist();
+}
+
+function endTest(): void {
+  test = null;
+  setVehicle(career.vehicle);
+  persist();
+}
+
+function handleTest(dt: number, crashed: boolean): void {
+  if (!test) return;
+  const cls = test.cls;
+  const res = stepTest(test, player, player.speed, dt, crashed);
+  test = res.test;
+  for (const e of res.events) {
+    if (e.type === 'checkpoint') sound.pickup();
+    else if (e.type === 'fault') toast(`Fault: ${e.text} (−${e.points})`, 'bad');
+    else if (e.type === 'passed') {
+      sound.deliver();
+      career = { ...career, licences: [...career.licences, cls] };
+      notice(`Passed! Class ${cls}`, ` Score ${e.score}/100. You can now buy a ${VEHICLES[LICENCES[cls].vehicle].name.toLowerCase()} in the Motors app, with cash or on a loan.`);
+      endTest();
+    } else if (e.type === 'failed') {
+      sound.fail();
+      notice('Test failed', ` ${e.reason} (score ${e.score}/100). Book again in the Leseni app.`);
+      endTest();
+    }
   }
 }
 
@@ -543,7 +872,7 @@ function handleJob(dt: number, crashed: boolean): void {
   for (const e of res.events) {
     if (e.type === 'picked-up') {
       sound.pickup();
-      toast('Parcel collected. Deliver it!', 'good');
+      toast(o.type === 'cargo' ? 'Loaded. Drive gently, you are heavier now.' : 'Parcel collected. Deliver it!', 'good');
     } else if (e.type === 'boarded') {
       sound.pickup();
       if (o.type === 'route') {
@@ -557,9 +886,13 @@ function handleJob(dt: number, crashed: boolean): void {
     } else if (e.type === 'complete') {
       sound.deliver();
       const stars = '★'.repeat(e.stars) + '☆'.repeat(5 - e.stars);
-      toast(`+KSh ${e.pay.toLocaleString()}  ${stars}`, 'good');
+      const { net, fee } = afterCommission(o.type, e.pay);
+      const total = net + e.tip;
+      toast(`+KSh ${total.toLocaleString()}${fee ? ` (app fee ${fee})` : ''}  ${stars}`, 'good');
       particles.burst(new THREE.Vector3(player.x, 1.5, player.z), 50, [0xffd23f, 0x37d67a, 0xff3d8b, 0x2de2e6, 0xffffff], 12, 1.3, 0.28, 14, 1.6);
-      finishTrip(e.pay, e.stars, o.type === 'route' ? `${o.title} completed` : o.type === 'ride' ? `Ride: ${o.title}` : `Delivery: ${o.title}`);
+      const label = o.type === 'route' ? `${o.title} completed` : o.type === 'ride' ? `Ride: ${o.title}` : o.type === 'cargo' ? `Load: ${o.title}` : `Delivery: ${o.title}`;
+      finishTrip(total, e.stars, `${label}${fee ? ` (after ${APP_NAMES[o.type]} fee KSh ${fee})` : ''}`);
+      if (o.type === 'ride') career = { ...career, rides: career.rides + 1 };
     } else if (e.type === 'failed') {
       sound.fail();
       toast(e.reason, 'bad');
@@ -578,19 +911,41 @@ function updateHud(dt: number): void {
   hud.wallet.textContent = Math.round(career.wallet).toLocaleString();
   hud.clock.textContent = clockText(gameTime);
   hud.stars.textContent = rating(career).toFixed(1);
-  hud.speed.innerHTML = `${Math.round(Math.abs(player.speed) * 3.6)}<small>km/h</small>`;
+  const stats = drivingStats();
+  drawDial(Math.abs(player.speed) * 3.6, Math.ceil((stats.maxSpeed * 3.6 * 1.25) / 20) * 20, nitro, boosting);
   hud.nitro.style.width = `${nitro * 100}%`;
+  const tank = VEHICLES[career.vehicle].tank;
+  const litres = career.fuel[career.vehicle];
+  hud.fuelFill.style.width = `${test ? 100 : (litres / tank) * 100}%`;
+  hud.fuel.classList.toggle('low', !test && litres < tank * 0.15);
+  hud.fuelText.textContent = test ? 'School car' : `${litres.toFixed(1)} L`;
+  if (test) {
+    const p = test.points[test.index];
+    hud.job.hidden = false;
+    hud.jobBadge.textContent = `Test ${test.cls}`;
+    hud.jobBadge.className = 'badge route';
+    hud.jobTitle.textContent = `Checkpoint ${test.index + 1}/${test.points.length} · ${test.score}/100`;
+    hud.jobTime.textContent = mmss(test.timeLeft);
+    hud.jobTime.classList.toggle('low', test.timeLeft < 20);
+    const d = distance(player, p);
+    hud.jobDist.textContent = d < 1000 ? `${Math.round(d)} m` : `${(d / 1000).toFixed(1)} km`;
+    hud.jobStep.textContent = test.stopAt[test.index] ? 'STOP fully at the red point' : 'Drive through the green point';
+    hud.jobExtra.textContent = Math.abs(player.speed) * 3.6 > 50 ? 'Slow down! 50 km/h' : 'Limit 50 km/h';
+    return finishHud(dt);
+  }
   hud.combo.classList.toggle('show', streak.combo > 0);
   hud.comboFill.style.width = `${(streak.timer / 3) * 100}%`;
   const pending = phone.pending();
   hud.phoneDot.hidden = pending === 0 || phone.isOpen;
 
   hud.job.hidden = !job;
+  finishHud(dt);
+  if (!job) return;
   if (job) {
     const o = job.offer;
     const t = jobTarget(job);
     const d = distance(player, t);
-    hud.jobBadge.textContent = o.type === 'delivery' ? (o.kind === 'standard' ? 'Parcel' : o.kind) : o.type === 'ride' ? 'Ride' : 'Matatu';
+    hud.jobBadge.textContent = o.type === 'delivery' ? (o.kind === 'standard' ? 'Parcel' : o.kind) : o.type === 'ride' ? 'Ride' : o.type === 'cargo' ? 'Cargo' : 'Matatu';
     hud.jobBadge.className = `badge ${o.type === 'delivery' ? o.kind : o.type}`;
     hud.jobTitle.textContent = o.title;
     hud.jobTime.textContent = mmss(job.timeLeft);
@@ -600,14 +955,19 @@ function updateHud(dt: number): void {
     const stopNow = d < 15 && o.type !== 'delivery';
     if (o.type === 'delivery') hud.jobStep.textContent = job.phase === 'pickup' ? `Collect the parcel${where}` : `Deliver it${where}`;
     else if (o.type === 'ride') hud.jobStep.textContent = stopNow ? 'Stop to let them in or out' : job.phase === 'pickup' ? `Pick up ${o.title}${where}` : `Drop off${where}`;
+    else if (o.type === 'cargo') hud.jobStep.textContent = stopNow ? 'Stop and wait while it is loaded' : job.phase === 'pickup' ? `Collect the load${where}` : `Deliver the load${where}`;
     else hud.jobStep.textContent = stopNow ? 'Stop at the stage' : `Next stage${where} (${job.stop + 1}/${o.stops.length})`;
     hud.jobExtra.textContent = o.type === 'route' ? `${job.aboard} on board` : o.kind === 'fragile' && job.phase === 'dropoff' ? `Damage ${job.damage}/3` : `KSh ${o.pay.toLocaleString()}`;
   }
 
+}
+
+function finishHud(dt: number): void {
   streetTimer -= dt;
   if (streetTimer <= 0) {
     streetTimer = 0.5;
-    hud.street.textContent = nearestEdge(world, player, 20)?.edge.name ?? '';
+    const at = stationHere();
+    hud.street.textContent = at ? `⛽ ${at.brand} · open Mafuta to fill up` : nearestEdge(world, player, 20)?.edge.name ?? '';
   }
 }
 
@@ -622,7 +982,7 @@ const pitch = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0)
 
 function chaseTargets(): { pos: THREE.Vector3; look: THREE.Vector3 } {
   const f = forward(player.heading);
-  const [back, height] = CHASE[career.vehicle];
+  const [back, height] = CHASE[driving];
   const sp = Math.abs(player.speed);
   const b = back + sp * 0.1;
   return {
@@ -638,7 +998,7 @@ function snapCamera(): void {
 }
 
 function updateCamera(dt: number, title: boolean): void {
-  const stats = vehicleStats(career.vehicle, career.upgrades[career.vehicle]);
+  const stats = drivingStats();
   const speedFrac = Math.min(1.4, Math.abs(player.speed) / stats.maxSpeed);
   if (title) {
     // Slow orbit around the rider on the title screen.
@@ -696,13 +1056,13 @@ function frame(now: number): void {
   }
 
   if (mode === 'loading' || mode === 'paused') {
-    if (mode === 'paused') composer.render(dt);
+    if (mode === 'paused') draw(0);
     return;
   }
   clock += dt;
   gameTime += dt;
-  const spec = VEHICLES[career.vehicle];
-  const stats = vehicleStats(career.vehicle, career.upgrades[career.vehicle]);
+  const spec = VEHICLES[driving];
+  const stats = drivingStats();
 
   let steer = 0;
   let throttle = 0;
@@ -711,6 +1071,11 @@ function frame(now: number): void {
 
   if (mode === 'playing') {
     const input = readControls();
+    const tankEmpty = !test && career.fuel[career.vehicle] <= 0;
+    if (tankEmpty && input.throttle > 0) {
+      input.throttle = 0;
+      input.boost = false;
+    }
     steer = input.steer;
     throttle = input.throttle;
     const n = updateNitro(nitro, input.boost, player.speed, dt, stats);
@@ -732,6 +1097,7 @@ function frame(now: number): void {
       particles.burst(at, 10, [0x9a8a78, 0x7d6f60], 3, 0.9, 0.5, -0.5);
     }
     crashCooldown -= dt;
+    burnFuel(distance(player, hit.bike), input.throttle, boosting, dt);
     player = hit.bike;
 
     const misses = nearMisses(player, cars, spec.radius);
@@ -749,6 +1115,12 @@ function frame(now: number): void {
     if (st.lost && crashed) toast('Combo lost', 'bad');
 
     handleJob(dt, crashed);
+    handleTest(dt, crashed);
+    dayTimer -= dt;
+    if (dayTimer <= 0) {
+      dayTimer = 1;
+      handleDays();
+    }
 
     offerTimer -= dt;
     if (offerTimer <= 0) {
@@ -785,11 +1157,11 @@ function frame(now: number): void {
 
   // Player vehicle pose.
   if (vehicle) {
-    const leanMax = career.vehicle === 'boda' ? 0.5 : 0.04;
+    const leanMax = driving === 'boda' ? 0.5 : 0.04;
     lean += (steer * Math.min(1, Math.abs(player.speed) / stats.maxSpeed) * leanMax - lean) * Math.min(1, dt * 8);
     vehicle.root.position.set(player.x, 0, player.z);
     vehicle.root.rotation.set(0, player.heading, 0);
-    vehicle.tilt.rotation.z = career.vehicle === 'boda' ? -lean : lean;
+    vehicle.tilt.rotation.z = driving === 'boda' ? -lean : lean;
     vehicle.spin(player.speed * dt);
   }
 
@@ -805,15 +1177,15 @@ function frame(now: number): void {
   crowd?.update(dt, clock, player, player.speed);
 
   // Target marker and arrow.
-  if (mode === 'playing' && job) {
-    const t = jobTarget(job);
-    const o = job.offer;
-    const colour = job.phase === 'pickup' && o.type !== 'route' ? 0xffd23f : KIND_COLOUR[o.kind] ?? 0x37d67a;
+  const goal = test ? test.points[test.index] : job ? jobTarget(job) : null;
+  if (mode === 'playing' && goal) {
+    const t = goal;
+    const colour = test ? (test.stopAt[test.index] ? 0xff3d4d : 0x2de27a) : job!.phase === 'pickup' && job!.offer.type !== 'route' ? 0xffd23f : KIND_COLOUR[job!.offer.kind] ?? 0x37d67a;
     marker.root.visible = true;
     marker.root.position.set(t.x, 0, t.z);
     marker.setColour(colour);
     arrow.visible = settings.camera !== 'first';
-    arrow.position.set(player.x, (career.vehicle === 'matatu' ? 4.6 : 3.6) + Math.sin(clock * 4) * 0.15, player.z);
+    arrow.position.set(player.x, (driving === 'matatu' ? 4.6 : 3.6) + Math.sin(clock * 4) * 0.15, player.z);
     arrow.lookAt(t.x, arrow.position.y, t.z);
     arrowMat.color.setHex(colour).multiplyScalar(1.6);
     minimap.draw(player, t, `#${colour.toString(16).padStart(6, '0')}`, cars);
@@ -828,9 +1200,12 @@ function frame(now: number): void {
   const focus = tmpV.set(player.x, 0, player.z).clone();
   const night = env.update(daylight(gameTime), focus, clock);
   cityView?.setNight(night);
+  stationView?.setNight(night);
   setCarLights(night);
   vehicle?.update(night, boosting, clock, steer);
-  bloom.strength = 0.12 + night * 0.4;
+  // Glow only for lights after dark: by day the HDR sky would bloom into a haze.
+  bloom.strength = night * 0.55;
+  bloom.enabled = night > 0.05;
 
   const speedFrac = Math.abs(player.speed) / stats.maxSpeed;
   hud.speedLines.style.opacity = String(boosting ? 0.3 : Math.max(0, (speedFrac - 0.9) * 2) * 0.2);
@@ -846,8 +1221,33 @@ function frame(now: number): void {
   }
 
   updateCamera(dt, mode === 'title');
-  if (bloom.enabled) composer.render(dt);
-  else renderer.render(scene, camera);
+  draw(dt);
+}
+
+// Development-only handle for automated play-testing. Not included in production builds.
+if (import.meta.env.DEV) {
+  Object.assign(window, {
+    __game: {
+      THREE, scene, renderer, camera, bloom, ao, env, settings, phone,
+      get world() { return world; },
+      get player() { return player; },
+      set player(p: Bike) { player = p; },
+      get career() { return career; },
+      set career(c: Career) { career = c; },
+      get job() { return job; },
+      get offers() { return offers; },
+      get mode() { return mode; },
+      get cars() { return cars; },
+      set time(t: number) { gameTime = t; },
+      get time() { return gameTime; },
+      jobTarget,
+      buildCar,
+      buildPlayerVehicle,
+      setVehicle,
+      refreshJobs,
+      persist,
+    },
+  });
 }
 
 show('loading');

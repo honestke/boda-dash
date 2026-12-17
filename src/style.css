@@ -1093,3 +1093,109 @@ button.secondary {
   padding: 10px 18px;
   background: #c0223f;
 }
+
+/* ---------- Speedometer dial ---------- */
+
+.dial {
+  width: 180px;
+  height: 180px;
+  display: block;
+  margin-left: auto;
+  filter: drop-shadow(0 4px 14px rgba(0, 0, 0, 0.45));
+}
+
+/* ---------- Steering wheel and pedals (touch) ---------- */
+
+.wheel {
+  display: none;
+}
+
+@media (pointer: coarse) {
+  .dial {
+    width: 124px;
+    height: 124px;
+  }
+  .gauges {
+    bottom: calc(112px + var(--safe-bottom));
+  }
+  .wheel {
+    display: block;
+    width: 150px;
+    height: 150px;
+    border-radius: 50%;
+    touch-action: none;
+    pointer-events: auto;
+  }
+  .wheel-rim {
+    position: relative;
+    width: 100%;
+    height: 100%;
+    border-radius: 50%;
+    border: 14px solid rgba(25, 25, 28, 0.78);
+    box-shadow: inset 0 0 0 2px rgba(255, 255, 255, 0.25), 0 0 0 2px rgba(255, 255, 255, 0.25), 0 6px 18px rgba(0, 0, 0, 0.4);
+    background: radial-gradient(circle, rgba(30, 30, 34, 0.85) 0 18%, transparent 19%);
+    transition: transform 0.25s ease-out;
+  }
+  .wheel.held .wheel-rim {
+    transition: none;
+  }
+  .wheel-rim i {
+    position: absolute;
+    left: 0;
+    right: 0;
+    top: 50%;
+    height: 12px;
+    margin-top: -6px;
+    background: rgba(25, 25, 28, 0.78);
+  }
+  .wheel-rim b {
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    width: 12px;
+    height: 50%;
+    margin-left: -6px;
+    background: rgba(25, 25, 28, 0.78);
+  }
+  .wheel-rim::after {
+    content: '';
+    position: absolute;
+    left: 50%;
+    top: -14px;
+    width: 8px;
+    height: 14px;
+    margin-left: -4px;
+    background: #ffd23f;
+    border-radius: 2px;
+  }
+  /* Pedals instead of round buttons. */
+  .touch button.gas,
+  .touch button.brake {
+    border-radius: 14px;
+    width: 70px;
+    height: 104px;
+    font-size: 0;
+    background:
+      repeating-linear-gradient(0deg, rgba(255, 255, 255, 0.18) 0 4px, transparent 4px 12px),
+      linear-gradient(180deg, #5a5d63, #2c2e32);
+    border: 2px solid rgba(255, 255, 255, 0.35);
+  }
+  .touch button.brake {
+    width: 84px;
+    height: 84px;
+  }
+  .touch button.gas.down,
+  .touch button.brake.down {
+    transform: perspective(200px) rotateX(18deg) scale(0.96);
+  }
+}
+
+.buy-row { display: flex; gap: 6px; }
+.buy-row button { flex: 1; }
+.fuel-bar { height: 10px; border-radius: 5px; background: rgba(0, 0, 0, 0.12); overflow: hidden; margin: 6px 0; }
+.fuel-bar i { display: block; height: 100%; background: linear-gradient(90deg, #e2231a, #ffb400, #13a05f); }
+.minus { color: #d4213d; }
+.hud-fuel { display: flex; align-items: center; gap: 6px; font: 600 12px system-ui, sans-serif; color: #fff; margin-top: 4px; justify-content: flex-end; }
+.hud-fuel div { width: 90px; height: 6px; border-radius: 3px; background: rgba(255, 255, 255, 0.2); overflow: hidden; }
+.hud-fuel i { display: block; height: 100%; background: #ffb400; }
+.hud-fuel.low i { background: #ff3d4d; }

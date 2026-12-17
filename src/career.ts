@@ -1,11 +1,16 @@
-// Career rules: vehicles you can own, the jobs offered on the phone, how they pay,
-// and the near-miss streak. No Three.js, no DOM.
+// Career rules: vehicles, licences, loans, fuel, running costs, the jobs offered on
+// the phone and how they pay, and the near-miss streak. No Three.js, no DOM.
+//
+// Money is in Kenyan shillings and is meant to be realistic: vehicle prices, fuel
+// prices, app commissions and loan repayments follow what boda, ride-hail, matatu
+// and pickup operators pay in Nairobi. One in-game day lasts DAY_LENGTH seconds.
 
 import {
   type BikeStats,
   type Upgrades,
   type Vec2,
   BASE_STATS,
+  DAY_LENGTH,
   NO_UPGRADES,
   applyUpgrades,
   distance,
@@ -15,63 +20,110 @@ import type { Spot } from './world';
 
 // ---------- Vehicles ----------
 
-export type VehicleId = 'boda' | 'saloon' | 'matatu';
-export type JobType = 'delivery' | 'ride' | 'route';
+export type VehicleId = 'boda' | 'saloon' | 'pickup' | 'matatu';
+export type JobType = 'delivery' | 'ride' | 'route' | 'cargo';
+export type LicenceClass = 'A' | 'B' | 'C1' | 'D1';
+export type FuelType = 'petrol' | 'diesel';
 
 export interface VehicleSpec {
   id: VehicleId;
   name: string;
   blurb: string;
-  price: number;
+  price: number; // cash price (used, roadworthy; the boda is new)
+  licence: LicenceClass;
   radius: number; // collision radius in metres
   stats: BikeStats;
   seats: number; // passengers it can carry
+  payload: number; // cargo in tonnes
   jobs: JobType[];
   upgradeScale: number; // upgrade prices are multiplied by this
   avgSpeed: number; // realistic city average, used for job time limits (m/s)
+  fuel: FuelType;
+  litresPer100km: number;
+  tank: number; // litres
+  dailyCost: number; // insurance, parking, SACCO and county fees per day
+  dailyCostText: string;
+  deposit: number; // fraction paid up front when financed
+  loanDays: number; // repayment period in game days
+  loanRate: number; // flat interest over the whole loan
 }
 
 export const VEHICLES: Record<VehicleId, VehicleSpec> = {
   boda: {
-    id: 'boda',
-    name: 'Boda boda',
-    blurb: 'Quick through traffic. Parcels only.',
-    price: 0,
-    radius: 0.9,
-    stats: BASE_STATS,
-    seats: 0,
-    jobs: ['delivery'],
-    upgradeScale: 1,
-    avgSpeed: 10,
+    id: 'boda', name: 'Boda boda (150cc)', blurb: 'Weaves through traffic. Parcels and small deliveries.',
+    price: 135_000, licence: 'A', radius: 0.9, stats: BASE_STATS, seats: 0, payload: 0.05,
+    jobs: ['delivery'], upgradeScale: 3, avgSpeed: 10,
+    fuel: 'petrol', litresPer100km: 2.6, tank: 11,
+    dailyCost: 50, dailyCostText: 'Insurance and stage fee',
+    deposit: 0, loanDays: 480, loanRate: 0.3,
   },
   saloon: {
-    id: 'saloon',
-    name: 'Saloon car',
-    blurb: 'Carries up to 3 passengers. Unlocks ride-hailing.',
-    price: 12000,
-    radius: 1.25,
+    id: 'saloon', name: 'Saloon car (used)', blurb: 'Up to 3 passengers on ride-hailing apps, plus deliveries.',
+    price: 650_000, licence: 'B', radius: 1.25,
     stats: { maxSpeed: 30, maxReverse: 8, accel: 9, brake: 30, drag: 3, turnRate: 1.75, nitroCapacity: 2.5 },
-    seats: 3,
-    jobs: ['delivery', 'ride'],
-    upgradeScale: 2,
-    avgSpeed: 9,
+    seats: 3, payload: 0.3, jobs: ['delivery', 'ride'], upgradeScale: 10, avgSpeed: 9,
+    fuel: 'petrol', litresPer100km: 8, tank: 40,
+    dailyCost: 250, dailyCostText: 'Insurance, PSV sticker and parking',
+    deposit: 0.1, loanDays: 600, loanRate: 0.22,
+  },
+  pickup: {
+    id: 'pickup', name: 'Pickup truck (1 tonne, used)', blurb: 'Logistics: move goods from markets and warehouses.',
+    price: 1_450_000, licence: 'C1', radius: 1.4,
+    stats: { maxSpeed: 28, maxReverse: 7, accel: 7.5, brake: 26, drag: 2.8, turnRate: 1.5, nitroCapacity: 2 },
+    seats: 2, payload: 1, jobs: ['cargo'], upgradeScale: 12, avgSpeed: 8.5,
+    fuel: 'diesel', litresPer100km: 11, tank: 76,
+    dailyCost: 400, dailyCostText: 'Commercial insurance and loading-zone fees',
+    deposit: 0.1, loanDays: 720, loanRate: 0.22,
   },
   matatu: {
-    id: 'matatu',
-    name: 'Matatu',
-    blurb: '14 seats. Run routes and collect fares at every stop.',
-    price: 40000,
-    radius: 1.55,
+    id: 'matatu', name: 'Matatu (14 seats, used)', blurb: 'Run SACCO routes and collect fares at every stage.',
+    price: 2_600_000, licence: 'D1', radius: 1.55,
     stats: { maxSpeed: 24, maxReverse: 6, accel: 6.5, brake: 22, drag: 2.5, turnRate: 1.35, nitroCapacity: 2 },
-    seats: 14,
-    jobs: ['route'],
-    upgradeScale: 3,
-    avgSpeed: 7.5,
+    seats: 14, payload: 0.5, jobs: ['route'], upgradeScale: 15, avgSpeed: 7.5,
+    fuel: 'diesel', litresPer100km: 12, tank: 70,
+    dailyCost: 1_200, dailyCostText: 'PSV insurance, SACCO levy and county parking',
+    deposit: 0.1, loanDays: 900, loanRate: 0.25,
   },
 };
 
-export function vehicleStats(id: VehicleId, u: Upgrades): BikeStats {
-  return applyUpgrades(VEHICLES[id].stats, u);
+export const VEHICLE_ORDER: VehicleId[] = ['boda', 'saloon', 'matatu', 'pickup'];
+
+/** Pump prices per litre (Nairobi, regulated monthly). */
+export const FUEL_PRICE: Record<FuelType, number> = { petrol: 177.3, diesel: 167.4 };
+
+/** Stats for a vehicle with its upgrades, slowed by the weight it is carrying. */
+export function vehicleStats(id: VehicleId, u: Upgrades, loadTonnes = 0): BikeStats {
+  const s = applyUpgrades(VEHICLES[id].stats, u);
+  if (loadTonnes <= 0) return s;
+  const k = 1 - Math.min(0.45, loadTonnes * 0.35);
+  return { ...s, accel: s.accel * k, maxSpeed: s.maxSpeed * (1 - loadTonnes * 0.1) };
+}
+
+// ---------- Licences ----------
+
+export interface LicenceSpec {
+  cls: LicenceClass;
+  name: string;
+  fee: number; // driving school plus test booking
+  needs: LicenceClass[];
+  vehicle: VehicleId; // what you are tested in
+}
+
+export const LICENCES: Record<LicenceClass, LicenceSpec> = {
+  A: { cls: 'A', name: 'Class A · Motorcycles', fee: 7_500, needs: [], vehicle: 'boda' },
+  B: { cls: 'B', name: 'Class B · Light vehicles', fee: 15_000, needs: ['A'], vehicle: 'saloon' },
+  C1: { cls: 'C1', name: 'Class C1 · Light trucks', fee: 18_000, needs: ['B'], vehicle: 'pickup' },
+  D1: { cls: 'D1', name: 'Class D1 · PSV vans', fee: 22_000, needs: ['B'], vehicle: 'matatu' },
+};
+
+export function canSitTest(c: Career, cls: LicenceClass): string | null {
+  const l = LICENCES[cls];
+  if (c.licences.includes(cls)) return 'Already licensed';
+  const missing = l.needs.find((n) => !c.licences.includes(n));
+  if (missing) return `Needs class ${missing} first`;
+  if (cls === 'D1' && c.rides < 10) return `Needs 10 ride-hail trips (${c.rides}/10)`;
+  if (c.wallet < l.fee) return `Fee KSh ${l.fee.toLocaleString()}`;
+  return null;
 }
 
 // ---------- Career save ----------
@@ -82,29 +134,66 @@ export interface Txn {
   time: number; // game seconds
 }
 
+export interface Loan {
+  vehicle: VehicleId;
+  lender: string;
+  balance: number; // still to repay
+  daily: number;
+  arrears: number; // missed payments still owed
+  missed: number; // consecutive missed days
+}
+
 export interface Career {
   wallet: number;
   owned: VehicleId[];
   vehicle: VehicleId;
   upgrades: Record<VehicleId, Upgrades>;
+  licences: LicenceClass[];
+  fuel: Record<VehicleId, number>; // litres in each vehicle's tank
+  loans: Loan[];
+  day: number; // last day running costs were charged
   trips: number;
+  rides: number; // ride-hail trips, needed for the PSV licence
   ratingSum: number;
   ratingCount: number;
   bestCombo: number;
   history: Txn[];
 }
 
+const LENDERS: Record<VehicleId, string> = {
+  boda: 'Pikipiki Credit',
+  saloon: 'Gari Finance',
+  pickup: 'Gari Finance',
+  matatu: 'Umoja SACCO',
+};
+
+export function loanFor(id: VehicleId): Loan {
+  const spec = VEHICLES[id];
+  const principal = spec.price * (1 - spec.deposit);
+  const total = Math.round(principal * (1 + spec.loanRate));
+  return { vehicle: id, lender: LENDERS[id], balance: total, daily: Math.round(total / spec.loanDays), arrears: 0, missed: 0 };
+}
+
 export function newCareer(): Career {
+  const boda = loanFor('boda');
   return {
-    wallet: 500,
+    wallet: 1_000,
     owned: ['boda'],
     vehicle: 'boda',
-    upgrades: { boda: { ...NO_UPGRADES }, saloon: { ...NO_UPGRADES }, matatu: { ...NO_UPGRADES } },
+    upgrades: { boda: { ...NO_UPGRADES }, saloon: { ...NO_UPGRADES }, pickup: { ...NO_UPGRADES }, matatu: { ...NO_UPGRADES } },
+    licences: ['A'],
+    fuel: { boda: 3, saloon: 0, pickup: 0, matatu: 0 },
+    loans: [boda],
+    day: 0,
     trips: 0,
+    rides: 0,
     ratingSum: 0,
     ratingCount: 0,
     bestCombo: 0,
-    history: [{ text: 'Welcome bonus', amount: 500, time: 0 }],
+    history: [
+      { text: 'Cash in hand', amount: 1_000, time: 0 },
+      { text: `Boda on loan from ${boda.lender}: KSh ${boda.daily}/day`, amount: 0, time: 0 },
+    ],
   };
 }
 
@@ -113,16 +202,122 @@ export function rating(c: Career): number {
 }
 
 export function addMoney(c: Career, amount: number, text: string, time: number): Career {
-  const history = [{ text, amount, time }, ...c.history].slice(0, 40);
+  const history = [{ text, amount, time }, ...c.history].slice(0, 60);
   return { ...c, wallet: c.wallet + amount, history };
 }
 
-export function buyVehicle(c: Career, id: VehicleId, time: number): Career | null {
+export type BuyMode = 'cash' | 'loan';
+
+/** Why a vehicle cannot be bought this way, or null. */
+export function cannotBuy(c: Career, id: VehicleId, mode: BuyMode): string | null {
   const spec = VEHICLES[id];
-  if (c.owned.includes(id) || c.wallet < spec.price) return null;
-  const paid = addMoney(c, -spec.price, `Bought ${spec.name}`, time);
-  return { ...paid, owned: [...c.owned, id], vehicle: id };
+  if (c.owned.includes(id)) return 'Owned';
+  if (!c.licences.includes(spec.licence)) return `Needs class ${spec.licence} licence`;
+  if (mode === 'loan') {
+    if (c.loans.some((l) => l.arrears > 0)) return 'Clear your loan arrears first';
+    const deposit = Math.round(spec.price * spec.deposit);
+    if (c.wallet < deposit) return `Deposit KSh ${deposit.toLocaleString()}`;
+    return null;
+  }
+  if (c.wallet < spec.price) return `KSh ${spec.price.toLocaleString()}`;
+  return null;
 }
+
+export function buyVehicle(c: Career, id: VehicleId, time: number, mode: BuyMode = 'cash'): Career | null {
+  if (cannotBuy(c, id, mode)) return null;
+  const spec = VEHICLES[id];
+  if (mode === 'cash') {
+    const paid = addMoney(c, -spec.price, `Bought ${spec.name}`, time);
+    return { ...paid, owned: [...c.owned, id], vehicle: id };
+  }
+  const deposit = Math.round(spec.price * spec.deposit);
+  const loan = loanFor(id);
+  const paid = addMoney(c, -deposit, `Deposit on ${spec.name} (${loan.lender}, KSh ${loan.daily.toLocaleString()}/day)`, time);
+  return { ...paid, owned: [...c.owned, id], vehicle: id, loans: [...c.loans, loan] };
+}
+
+/** Clear a loan in one payment. */
+export function payOffLoan(c: Career, id: VehicleId, time: number): Career | null {
+  const loan = c.loans.find((l) => l.vehicle === id);
+  if (!loan) return null;
+  const due = loan.balance + loan.arrears;
+  if (c.wallet < due) return null;
+  const paid = addMoney(c, -due, `Paid off ${loan.lender} loan`, time);
+  return { ...paid, loans: c.loans.filter((l) => l !== loan) };
+}
+
+// ---------- Days, running costs and loans ----------
+
+/** Game day number; days turn over at midnight. */
+export function dayOf(time: number): number {
+  return Math.floor(time / DAY_LENGTH + 0.4);
+}
+
+export type DayEvent =
+  | { type: 'paid'; text: string; amount: number }
+  | { type: 'missed'; loan: Loan }
+  | { type: 'repossessed'; vehicle: VehicleId };
+
+/** Late fee added to arrears for each missed day. */
+export const LATE_FEE = 0.1;
+/** Missed days before the lender takes the vehicle back (the boda is never taken). */
+export const REPOSSESS_AFTER = 3;
+
+/**
+ * Charge each day's running costs and loan repayments since the last charge.
+ * Running costs always come out (the wallet can go negative). A repayment that
+ * cannot be met becomes arrears with a late fee; after REPOSSESS_AFTER missed
+ * days a financed car, pickup or matatu is repossessed.
+ */
+export function settleDays(c: Career, time: number): { career: Career; events: DayEvent[] } {
+  const today = dayOf(time);
+  let career = c;
+  const events: DayEvent[] = [];
+  for (let d = c.day + 1; d <= today; d++) {
+    for (const id of career.owned) {
+      const spec = VEHICLES[id];
+      career = addMoney(career, -spec.dailyCost, `${spec.dailyCostText} (${id})`, time);
+      events.push({ type: 'paid', text: spec.dailyCostText, amount: spec.dailyCost });
+    }
+    const loans: Loan[] = [];
+    for (const loan of career.loans) {
+      const due = Math.min(loan.balance, loan.daily) + loan.arrears;
+      if (career.wallet >= due) {
+        career = addMoney(career, -due, `${loan.lender} repayment`, time);
+        events.push({ type: 'paid', text: `${loan.lender} repayment`, amount: due });
+        const balance = loan.balance - Math.min(loan.balance, loan.daily);
+        if (balance > 0) loans.push({ ...loan, balance, arrears: 0, missed: 0 });
+      } else {
+        const fee = Math.round(loan.daily * LATE_FEE);
+        const next = { ...loan, arrears: loan.arrears + loan.daily + fee, missed: loan.missed + 1, balance: loan.balance - Math.min(loan.balance, loan.daily) };
+        events.push({ type: 'missed', loan: next });
+        if (next.missed >= REPOSSESS_AFTER && loan.vehicle !== 'boda') {
+          events.push({ type: 'repossessed', vehicle: loan.vehicle });
+          const owned = career.owned.filter((v) => v !== loan.vehicle);
+          career = { ...career, owned, vehicle: owned.includes(career.vehicle) ? career.vehicle : 'boda' };
+          career = addMoney(career, 0, `${VEHICLES[loan.vehicle].name} repossessed by ${loan.lender}`, time);
+          continue;
+        }
+        loans.push(next);
+      }
+    }
+    career = { ...career, loans };
+  }
+  return { career: { ...career, day: Math.max(c.day, today) }, events };
+}
+
+// ---------- Fuel ----------
+
+/** Litres burned over `metres`, more under hard throttle or nitro, plus idling. */
+export function fuelUsed(id: VehicleId, metres: number, throttle: number, boosting: boolean, dt: number): number {
+  const spec = VEHICLES[id];
+  const load = 0.75 + 0.45 * Math.max(0, throttle) + (boosting ? 1.2 : 0);
+  const idle = (spec.litresPer100km * 0.08) / 3600; // litres per second at idle
+  return (metres / 100_000) * spec.litresPer100km * load + idle * dt;
+}
+
+/** Litres a jerrycan delivery brings, and its call-out fee. */
+export const JERRYCAN = { litres: 5, fee: 300 };
 
 // ---------- Offers ----------
 
@@ -131,14 +326,15 @@ export type DeliveryKind = 'standard' | 'express' | 'fragile';
 export interface Offer {
   id: number;
   type: JobType;
-  kind: DeliveryKind | 'ride' | 'route';
+  kind: DeliveryKind | 'ride' | 'route' | 'cargo';
   title: string;
   detail: string;
   from: Spot;
   to: Spot;
   stops: Spot[]; // matatu route stops, in order (ends with `to`)
   passengers: number;
-  pay: number; // estimate shown on the phone
+  tonnes: number; // cargo weight
+  pay: number; // gross fare shown on the phone, before the app's commission
   timeLimit: number;
   expires: number; // game time when the offer disappears
 }
@@ -146,18 +342,37 @@ export interface Offer {
 const NAMES = ['Wanjiru', 'Otieno', 'Achieng', 'Kamau', 'Njeri', 'Mutua', 'Akinyi', 'Kiprop', 'Halima', 'Baraka', 'Wambui', 'Omondi', 'Chebet', 'Mwangi', 'Zawadi', 'Juma'];
 const PARCELS = ['Documents', 'Lunch order', 'Phone repair', 'Pharmacy order', 'Cake', 'Spare parts', 'Groceries', 'Flowers', 'Laptop', 'Shoes'];
 const ROUTE_NAMES = ['CBD Loop', 'Uhuru Express', 'River Road Shuttle', 'Kenyatta Line', 'Moi Avenue Run', 'Railways Link'];
+const CARGO: [string, number][] = [
+  ['Cement bags', 1.0], ['Mitumba bales', 0.6], ['Bottled water', 0.8], ['Office furniture', 0.4],
+  ['Vegetables for a hotel', 0.5], ['Hardware stock', 0.7], ['Mattresses', 0.3], ['Electronics cartons', 0.35],
+];
 
+/**
+ * Fares in KSh. Deliveries and rides follow app pricing in Nairobi (base fare,
+ * per-km rate, minimum fare); the app keeps a commission. Matatu fares are per
+ * passenger. Cargo follows pickup hire rates for short moves in town.
+ */
 export const PAY = {
-  deliveryBase: 120,
-  deliveryPerKm: 260,
-  rideBase: 150,
-  ridePerKm: 420,
+  deliveryBase: 110,
+  deliveryPerKm: 45,
+  deliveryMin: 150,
+  rideBase: 120,
+  ridePerKm: 48,
+  ridePerMin: 5,
+  rideMin: 250,
   routeFare: 70, // per boarding passenger
-  routeBonus: 300,
-  timeBonus: 4, // per spare second on deliveries
+  routeBonus: 0,
+  cargoBase: 1_500,
+  cargoPerKm: 180,
+  cargoPerTonne: 900,
+  timeBonus: 1, // per spare second on deliveries (customer tip)
 };
 
-export const KIND_PAY: Record<DeliveryKind, number> = { standard: 1, express: 1.8, fragile: 1.5 };
+/** Share of each fare the app keeps. Matatus pay the SACCO a daily levy instead. */
+export const COMMISSION: Record<JobType, number> = { delivery: 0.15, ride: 0.18, route: 0, cargo: 0.1 };
+export const APP_NAMES: Record<JobType, string> = { delivery: 'Haraka', ride: 'Safiri', route: 'Stage', cargo: 'Mizigo' };
+
+export const KIND_PAY: Record<DeliveryKind, number> = { standard: 1, express: 1.6, fragile: 1.4 };
 export const KIND_TIME: Record<DeliveryKind, number> = { standard: 1, express: 0.7, fragile: 1.15 };
 
 function streetLabel(s: Spot): string {
@@ -179,40 +394,52 @@ export function routeLength(points: Vec2[]): number {
   return d;
 }
 
+const round10 = (n: number) => Math.round(n / 10) * 10;
+
 export function makeOffer(rng: () => number, spots: Spot[], type: JobType, near: Vec2, id: number, now: number, vehicle: VehicleId): Offer {
   const speed = VEHICLES[vehicle].avgSpeed;
   const expires = now + 45 + rng() * 45;
+  const base = { id, type, passengers: 0, tonnes: 0, expires };
   if (type === 'delivery') {
     const from = farSpot(rng, spots, near, 120, 500);
     const to = farSpot(rng, spots, from, 350, 1300);
     const roll = rng();
     const kind: DeliveryKind = roll < 0.2 ? 'express' : roll < 0.4 ? 'fragile' : 'standard';
     const km = (distance(near, from) + distance(from, to)) / 1000;
-    const pay = Math.round(((PAY.deliveryBase + km * PAY.deliveryPerKm) * KIND_PAY[kind]) / 10) * 10;
+    const pay = round10(Math.max(PAY.deliveryMin, PAY.deliveryBase + km * PAY.deliveryPerKm) * KIND_PAY[kind]);
     const timeLimit = Math.round((25 + (km * 1000 * 1.35) / speed) * KIND_TIME[kind]);
     const label = kind === 'standard' ? '' : `${kind === 'express' ? 'Express' : 'Fragile'} · `;
     return {
-      id, type, kind,
-      title: `${label}${pick(rng, PARCELS)}`,
-      detail: `${streetLabel(from)} → ${streetLabel(to)}`,
-      from, to, stops: [to], passengers: 0, pay, timeLimit, expires,
+      ...base, kind, title: `${label}${pick(rng, PARCELS)}`, detail: `${streetLabel(from)} → ${streetLabel(to)}`,
+      from, to, stops: [to], pay, timeLimit,
     };
   }
   if (type === 'ride') {
     const from = farSpot(rng, spots, near, 100, 450);
     const to = farSpot(rng, spots, from, 400, 1600);
-    const km = distance(from, to) / 1000;
+    const metres = distance(from, to) * 1.3;
+    const minutes = metres / 7 / 60;
     const passengers = 1 + Math.floor(rng() * 3);
-    const pay = Math.round((PAY.rideBase + km * PAY.ridePerKm) / 10) * 10;
+    const pay = round10(Math.max(PAY.rideMin, PAY.rideBase + (metres / 1000) * PAY.ridePerKm + minutes * PAY.ridePerMin));
     const timeLimit = Math.round(40 + ((distance(near, from) + distance(from, to)) * 1.35) / speed);
     return {
-      id, type, kind: 'ride',
-      title: `${pick(rng, NAMES)}${passengers > 1 ? ` +${passengers - 1}` : ''}`,
-      detail: `${streetLabel(from)} → ${streetLabel(to)}`,
-      from, to, stops: [to], passengers, pay, timeLimit, expires,
+      ...base, kind: 'ride', title: `${pick(rng, NAMES)}${passengers > 1 ? ` +${passengers - 1}` : ''}`,
+      detail: `${streetLabel(from)} → ${streetLabel(to)}`, from, to, stops: [to], passengers, pay, timeLimit,
     };
   }
-  // Matatu route: four to six stops spread across town.
+  if (type === 'cargo') {
+    const from = farSpot(rng, spots, near, 150, 600);
+    const to = farSpot(rng, spots, from, 500, 1800);
+    const [what, tonnes] = pick(rng, CARGO);
+    const km = distance(from, to) / 1000;
+    const pay = round10(PAY.cargoBase + km * PAY.cargoPerKm + tonnes * PAY.cargoPerTonne);
+    const timeLimit = Math.round(90 + ((distance(near, from) + distance(from, to)) * 1.4) / speed);
+    return {
+      ...base, kind: 'cargo', title: `${what} · ${tonnes} t`, detail: `${streetLabel(from)} → ${streetLabel(to)}`,
+      from, to, stops: [to], tonnes, pay, timeLimit,
+    };
+  }
+  // Matatu route: four to six stages spread across town.
   const count = 4 + Math.floor(rng() * 3);
   const stops: Spot[] = [];
   let at: Vec2 = near;
@@ -224,12 +451,11 @@ export function makeOffer(rng: () => number, spots: Spot[], type: JobType, near:
   const len = routeLength([near, ...stops]);
   const timeLimit = Math.round(30 + (len * 1.35) / speed + count * 12);
   return {
-    id, type, kind: 'route',
-    title: pick(rng, ROUTE_NAMES),
-    detail: `${count} stops · ${streetLabel(stops[0])} → ${streetLabel(stops[stops.length - 1])}`,
-    from: stops[0], to: stops[stops.length - 1], stops, passengers: 0,
-    pay: Math.round((PAY.routeFare * 3 * count + PAY.routeBonus) / 10) * 10,
-    timeLimit, expires,
+    ...base, kind: 'route', title: pick(rng, ROUTE_NAMES),
+    detail: `${count} stages · ${streetLabel(stops[0])} → ${streetLabel(stops[stops.length - 1])}`,
+    from: stops[0], to: stops[stops.length - 1], stops,
+    pay: round10(PAY.routeFare * 3 * (count - 1)), // typical takings, shown as an estimate
+    timeLimit,
   };
 }
 
@@ -246,7 +472,7 @@ export function refreshOffers(
 ): { offers: Offer[]; added: Offer[] } {
   const kept = offers.filter((o) => o.expires > now);
   const added: Offer[] = [];
-  for (const type of ['delivery', 'ride', 'route'] as JobType[]) {
+  for (const type of ['delivery', 'ride', 'route', 'cargo'] as JobType[]) {
     const have = kept.filter((o) => o.type === type).length;
     for (let i = have; i < perType; i++) {
       // Stagger new offers so they do not all arrive at once.
@@ -262,11 +488,19 @@ export function cannotTake(offer: Offer, vehicle: VehicleId): string | null {
   const spec = VEHICLES[vehicle];
   if (spec.jobs.includes(offer.type)) {
     if (offer.type === 'ride' && offer.passengers > spec.seats) return `Needs ${offer.passengers} seats`;
+    if (offer.type === 'cargo' && offer.tonnes > spec.payload) return `Needs ${offer.tonnes} t payload`;
     return null;
   }
   if (offer.type === 'ride') return 'Needs a car';
   if (offer.type === 'route') return 'Needs a matatu';
+  if (offer.type === 'cargo') return 'Needs a pickup';
   return `Not for a ${spec.name.toLowerCase()}`;
+}
+
+/** What the driver keeps of a fare, and the app's cut. */
+export function afterCommission(type: JobType, gross: number): { net: number; fee: number } {
+  const fee = Math.round(gross * COMMISSION[type]);
+  return { net: gross - fee, fee };
 }
 
 // ---------- Active job ----------
@@ -288,6 +522,7 @@ export const JOB = {
   reach: 5, // metres from the point that counts as arrived
   stopSpeed: 2.5, // must be at or below this to load passengers (m/s)
   holdTime: 1.2, // seconds to wait while people get in or out
+  loadTime: 3, // seconds to load or unload cargo
   fragileBreak: 3,
   fragileHit: 0.3,
 };
@@ -301,6 +536,11 @@ export function jobTarget(job: Job): Spot {
   const o = job.offer;
   if (o.type === 'route') return o.stops[job.stop];
   return job.phase === 'pickup' ? o.from : o.to;
+}
+
+/** Tonnes on board right now. */
+export function jobLoad(job: Job | null): number {
+  return job && job.offer.type === 'cargo' && job.phase === 'dropoff' ? job.offer.tonnes : 0;
 }
 
 export type JobEvent =
@@ -345,7 +585,7 @@ export function stepJob(job: Job, at: Vec2, speed: number, dt: number, crashed: 
     } else if (near && j.phase === 'dropoff') {
       const intact = o.kind === 'fragile' ? Math.max(0, 1 - JOB.fragileHit * j.damage) : 1;
       const tip = Math.floor(j.timeLeft) * PAY.timeBonus;
-      const pay = Math.round(o.pay * intact) + tip;
+      const pay = Math.round(o.pay * intact);
       const stars = Math.max(1, 5 - j.damage);
       events.push({ type: 'complete', pay, stars, tip });
       return { job: null, events };
@@ -353,10 +593,25 @@ export function stepJob(job: Job, at: Vec2, speed: number, dt: number, crashed: 
     return { job: j, events };
   }
 
-  // Passenger jobs: stop properly and wait for people to get in or out.
+  // Everything else: stop properly and wait while people or goods get on and off.
   const stopped = near && Math.abs(speed) <= JOB.stopSpeed;
   j.hold = stopped ? j.hold + dt : 0;
-  const loaded = j.hold >= JOB.holdTime;
+  const loaded = j.hold >= (o.type === 'cargo' ? JOB.loadTime : JOB.holdTime);
+
+  if (o.type === 'cargo') {
+    if (loaded && j.phase === 'pickup') {
+      j.phase = 'dropoff';
+      j.hold = 0;
+      events.push({ type: 'picked-up' });
+    } else if (loaded && j.phase === 'dropoff') {
+      const late = j.timeLeft < 0;
+      const damaged = Math.max(0.4, 1 - j.damage * 0.15);
+      const pay = Math.round(o.pay * damaged * (late ? 0.75 : 1));
+      events.push({ type: 'complete', pay, stars: Math.max(1, 5 - j.damage - (late ? 1 : 0)), tip: 0 });
+      return { job: null, events };
+    }
+    return { job: j, events };
+  }
 
   if (o.type === 'ride') {
     if (loaded && j.phase === 'pickup') {
@@ -366,10 +621,9 @@ export function stepJob(job: Job, at: Vec2, speed: number, dt: number, crashed: 
     } else if (loaded && j.phase === 'dropoff') {
       const late = j.timeLeft < 0;
       const stars = Math.max(1, 5 - j.damage - (late ? 1 : 0));
-      const tip = stars === 5 ? Math.round(o.pay * 0.15) : 0;
-      const pay = Math.round(o.pay * (late ? 0.7 : 1) * (0.6 + stars * 0.08)) + tip;
+      const tip = stars === 5 && rng() < 0.4 ? round10(o.pay * 0.1) : 0;
       events.push({ type: 'alighted', count: o.passengers });
-      events.push({ type: 'complete', pay, stars, tip });
+      events.push({ type: 'complete', pay: o.pay, stars, tip });
       return { job: null, events };
     }
     return { job: j, events };
@@ -387,7 +641,7 @@ export function stepJob(job: Job, at: Vec2, speed: number, dt: number, crashed: 
     if (off > 0) events.push({ type: 'alighted', count: off });
     if (!last) {
       const room = VEHICLES.matatu.seats - j.aboard;
-      const on = Math.min(room, 1 + Math.floor(rng() * 5));
+      const on = Math.min(room, 1 + Math.floor(rng() * 6));
       j.aboard += on;
       const fare = on * PAY.routeFare;
       j.earned += fare;
@@ -396,11 +650,100 @@ export function stepJob(job: Job, at: Vec2, speed: number, dt: number, crashed: 
       j.hold = 0;
     } else {
       const stars = Math.max(1, 5 - j.damage);
-      events.push({ type: 'complete', pay: PAY.routeBonus + (stars === 5 ? 100 : 0), stars, tip: 0 });
+      events.push({ type: 'complete', pay: PAY.routeBonus, stars, tip: 0 });
       return { job: null, events };
     }
   }
   return { job: j, events };
+}
+
+// ---------- Driving test ----------
+
+export interface DrivingTest {
+  cls: LicenceClass;
+  points: Spot[];
+  stopAt: boolean[]; // checkpoints where a full stop is required
+  index: number;
+  hold: number;
+  score: number;
+  faults: string[];
+  overSpeed: number; // seconds spent over the limit since the last fault
+  timeLeft: number;
+}
+
+export const TEST = {
+  limit: 50 / 3.6, // 50 km/h in town, in m/s
+  passMark: 70,
+  stopHold: 2,
+  crash: 25,
+  speeding: 5, // per 2 seconds over the limit
+  missedStop: 15,
+};
+
+export function startTest(cls: LicenceClass, rng: () => number, spots: Spot[], near: Vec2): DrivingTest {
+  const points: Spot[] = [];
+  let at: Vec2 = near;
+  for (let i = 0; i < 5; i++) {
+    const s = farSpot(rng, spots, at, i === 0 ? 60 : 150, i === 0 ? 250 : 400);
+    points.push(s);
+    at = s;
+  }
+  const stopAt = points.map((_, i) => i === 1 || i === 3 || i === points.length - 1);
+  return { cls, points, stopAt, index: 0, hold: 0, score: 100, faults: [], overSpeed: 0, timeLeft: Math.round(60 + (routeLength([near, ...points]) * 1.5) / 8) };
+}
+
+export type TestEvent = { type: 'checkpoint' } | { type: 'fault'; text: string; points: number } | { type: 'passed'; score: number } | { type: 'failed'; score: number; reason: string };
+
+export function stepTest(t: DrivingTest, at: Vec2, speed: number, dt: number, crashed: boolean): { test: DrivingTest | null; events: TestEvent[] } {
+  const events: TestEvent[] = [];
+  const n: DrivingTest = { ...t, faults: [...t.faults], timeLeft: t.timeLeft - dt };
+  const fault = (text: string, points: number) => {
+    n.score -= points;
+    n.faults.push(text);
+    events.push({ type: 'fault', text, points });
+  };
+  if (crashed) fault('Collision', TEST.crash);
+  if (Math.abs(speed) > TEST.limit) {
+    n.overSpeed += dt;
+    if (n.overSpeed >= 2) {
+      n.overSpeed = 0;
+      fault('Over 50 km/h', TEST.speeding);
+    }
+  } else n.overSpeed = Math.max(0, n.overSpeed - dt);
+
+  const target = n.points[n.index];
+  const near = distance(at, target) <= JOB.reach + 1;
+  const mustStop = n.stopAt[n.index];
+  if (near) {
+    if (!mustStop) {
+      n.index += 1;
+      events.push({ type: 'checkpoint' });
+    } else if (Math.abs(speed) <= 0.6) {
+      n.hold += dt;
+      if (n.hold >= TEST.stopHold) {
+        n.index += 1;
+        n.hold = 0;
+        events.push({ type: 'checkpoint' });
+      }
+    }
+  } else if (n.hold > 0) {
+    // Rolled away before the stop was complete.
+    n.hold = 0;
+    fault('Did not stop fully', TEST.missedStop);
+  }
+  if (n.score < TEST.passMark) {
+    events.push({ type: 'failed', score: n.score, reason: 'Too many faults' });
+    return { test: null, events };
+  }
+  if (n.timeLeft <= 0) {
+    events.push({ type: 'failed', score: n.score, reason: 'Ran out of time' });
+    return { test: null, events };
+  }
+  if (n.index >= n.points.length) {
+    events.push({ type: 'passed', score: n.score });
+    return { test: null, events };
+  }
+  return { test: n, events };
 }
 
 // ---------- Near-miss streak ----------
@@ -411,7 +754,7 @@ export interface Streak {
   best: number;
 }
 
-export const STREAK = { window: 3, reward: 20, nitro: 0.15 };
+export const STREAK = { window: 3, reward: 10, nitro: 0.15 };
 
 export function stepStreak(s: Streak, misses: number, crashed: boolean, dt: number): { streak: Streak; bonus: number; nitro: number; lost: boolean } {
   let { combo, timer, best } = s;

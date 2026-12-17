@@ -52,8 +52,9 @@
       <div id="street" class="street"></div>
 
       <div class="gauges">
-        <div id="speed" class="speed">0<small>km/h</small></div>
+        <canvas id="dial" class="dial" width="360" height="360" aria-label="Speed"></canvas>
         <div class="nitro"><span>NITRO</span><div class="nitro-bar"><div id="nitro-fill"></div></div></div>
+        <div id="hud-fuel" class="hud-fuel">⛽<div><i id="fuel-fill"></i></div><span id="fuel-text"></span></div>
       </div>
 
       <div class="side-buttons">
@@ -65,8 +66,7 @@
 
       <div class="touch">
         <div class="touch-group">
-          <button data-touch="left" aria-label="Steer left">◀</button>
-          <button data-touch="right" aria-label="Steer right">▶</button>
+          <div id="wheel" class="wheel" role="slider" aria-label="Steering wheel"><div class="wheel-rim"><i></i><b></b></div></div>
         </div>
         <div class="touch-group">
           <button data-touch="brake" class="brake" aria-label="Brake">■</button>

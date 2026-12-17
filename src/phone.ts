@@ -1,12 +1,23 @@
 import type { Bike, UpgradeKey } from './logic';
 import { MAX_UPGRADE, UPGRADES, clockText, distance, upgradeCost } from './logic';
 import {
+  type BuyMode,
   type Career,
+  type DrivingTest,
   type Job,
   type JobType,
+  type LicenceClass,
   type Offer,
   type VehicleId,
+  COMMISSION,
+  FUEL_PRICE,
+  JERRYCAN,
+  LICENCES,
+  TEST,
   VEHICLES,
+  VEHICLE_ORDER,
+  canSitTest,
+  cannotBuy,
   cannotTake,
   jobTarget,
   rating,
@@ -28,24 +39,35 @@ export interface PhoneState {
   time: number;
   settings: Settings;
   map: MapImage | null;
+  test: DrivingTest | null;
+  nearStation: string | null; // brand of the forecourt you are stopped at
+  stations: { x: number; z: number }[];
 }
 
 export interface PhoneActions {
   accept(offer: Offer): void;
   cancelJob(): void;
-  buyVehicle(id: VehicleId): void;
+  buyVehicle(id: VehicleId, mode: BuyMode): void;
+  payOffLoan(id: VehicleId): void;
+  bookTest(cls: LicenceClass): void;
+  cancelTest(): void;
+  refuel(litres: number): void;
+  callJerrycan(): void;
   useVehicle(id: VehicleId): void;
   buyUpgrade(key: UpgradeKey): void;
   setSetting<K extends keyof Settings>(key: K, value: Settings[K]): void;
   close(): void;
 }
 
-type AppId = 'home' | 'deliveries' | 'rides' | 'routes' | 'wallet' | 'map' | 'garage' | 'settings';
+type AppId = 'home' | 'deliveries' | 'rides' | 'routes' | 'cargo' | 'wallet' | 'map' | 'garage' | 'school' | 'fuel' | 'settings';
 
 const APPS: { id: Exclude<AppId, 'home'>; name: string; icon: string; colour: string; jobs?: JobType }[] = [
   { id: 'deliveries', name: 'Haraka', icon: '📦', colour: '#ff6b1a', jobs: 'delivery' },
   { id: 'rides', name: 'Safiri', icon: '🚕', colour: '#111111', jobs: 'ride' },
   { id: 'routes', name: 'Stage', icon: '🚌', colour: '#7b2dff', jobs: 'route' },
+  { id: 'cargo', name: 'Mizigo', icon: '🛻', colour: '#8a5a2b', jobs: 'cargo' },
+  { id: 'fuel', name: 'Mafuta', icon: '⛽', colour: '#e2231a' },
+  { id: 'school', name: 'Leseni', icon: '🪪', colour: '#0b6e4f' },
   { id: 'map', name: 'Ramani', icon: '🗺️', colour: '#2a7de1' },
   { id: 'wallet', name: 'Pesa', icon: '💰', colour: '#13a05f' },
   { id: 'garage', name: 'Motors', icon: '🔧', colour: '#c0223f' },
@@ -55,7 +77,8 @@ const APPS: { id: Exclude<AppId, 'home'>; name: string; icon: string; colour: st
 const APP_INFO: Record<JobType, { title: string; blurb: string; empty: string }> = {
   delivery: { title: 'Haraka Deliveries', blurb: 'Parcels across the CBD. Faster = bigger tip.', empty: 'No parcels right now. New orders arrive every few seconds.' },
   ride: { title: 'Safiri Rides', blurb: 'Pick up passengers. Stop fully so they can get in.', empty: 'No ride requests right now.' },
-  route: { title: 'Stage Matatu Routes', blurb: 'Run a route, stop at each stage, collect fares.', empty: 'No routes open right now.' },
+  route: { title: 'Stage Matatu Routes', blurb: 'Run a route, stop at each stage, collect fares. KSh 70 a head.', empty: 'No routes open right now.' },
+  cargo: { title: 'Mizigo Logistics', blurb: 'Move goods by pickup. Stop 3 s to load and unload. Heavy loads slow you down.', empty: 'No loads right now.' },
 };
 
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
@@ -144,8 +167,8 @@ export class Phone {
     const offerIds = s.offers.map((o) => o.id).join(',');
     const job = s.job ? `${s.job.offer.id}:${s.job.phase}:${s.job.stop}` : '-';
     const minute = this.app === 'home' ? clockText(s.time) : '';
-    const near = this.app === 'deliveries' || this.app === 'rides' || this.app === 'routes' ? Math.round(s.player.x / 50) + ':' + Math.round(s.player.z / 50) : '';
-    return [this.app, offerIds, job, s.career.wallet, s.career.vehicle, s.career.owned.join(), JSON.stringify(s.career.upgrades), JSON.stringify(s.settings), minute, near].join('|');
+    const near = ['deliveries', 'rides', 'routes', 'cargo', 'fuel'].includes(this.app) ? Math.round(s.player.x / 50) + ':' + Math.round(s.player.z / 50) : '';
+    return [this.app, offerIds, job, s.career.wallet, s.career.vehicle, s.career.owned.join(), JSON.stringify(s.career.upgrades), JSON.stringify(s.settings), minute, near, s.career.licences.join(), JSON.stringify(s.career.loans), Math.round(s.career.fuel[s.career.vehicle] * 2), s.nearStation, s.test ? s.test.index + ':' + s.test.score : '-'].join('|');
   }
 
   private render(s: PhoneState): string {
@@ -158,6 +181,12 @@ export class Phone {
         return this.renderJobs(s, 'ride', '#111');
       case 'routes':
         return this.renderJobs(s, 'route', '#7b2dff');
+      case 'cargo':
+        return this.renderJobs(s, 'cargo', '#8a5a2b');
+      case 'school':
+        return this.renderSchool(s);
+      case 'fuel':
+        return this.renderFuel(s);
       case 'wallet':
         return this.renderWallet(s);
       case 'garage':
@@ -205,9 +234,10 @@ export class Phone {
       .map((o) => {
         const why = s.job ? 'Finish your current job first' : cannotTake(o, s.career.vehicle);
         const who = o.type === 'ride' ? ` · ${o.passengers} ${o.passengers === 1 ? 'passenger' : 'passengers'}` : '';
+        const cut = COMMISSION[o.type] ? ` · you keep ${ksh(o.pay * (1 - COMMISSION[o.type]))}` : '';
         return `<div class="offer">
           <h4>${esc(o.title)} <span>${ksh(o.pay)}</span></h4>
-          <p>${esc(o.detail)}${who}</p>
+          <p>${esc(o.detail)}${who}<small class="muted">${cut}</small></p>
           <div class="meta"><span>📍 ${km(distance(s.player, o.from))} away</span><span>⏱ ${mmss(o.timeLimit)}</span><span>Expires ${mmss(o.expires - s.time)}</span></div>
           <button data-accept="${o.id}" ${why ? 'disabled' : ''}>${why ? esc(why) : 'Accept'}</button>
         </div>`;
@@ -225,10 +255,11 @@ export class Phone {
       .map((t) => `<div class="txn"><span>${esc(t.text)}<br><small class="muted">${clockText(t.time)}</small></span><span class="${t.amount >= 0 ? 'plus' : 'minus'}">${t.amount >= 0 ? '+' : '−'}${ksh(Math.abs(t.amount))}</span></div>`)
       .join('');
     return `<div class="app-page">
-      <div class="app-head" style="background:#13a05f"><h3>Pesa Wallet</h3><p>Your earnings and spending</p></div>
+      <div class="app-head" style="background:#13a05f"><h3>Pesa Wallet</h3><p>Earnings, loans and running costs</p></div>
       <div class="app-body">
         <div class="offer"><p>Balance</p><div class="balance">${ksh(c.wallet)}</div>
         <p>★ ${rating(c).toFixed(2)} rating · ${c.trips} trips · best combo x${c.bestCombo}</p></div>
+        ${this.renderLoans(s)}
         <div class="offer">${rows || '<div class="empty">No transactions yet</div>'}</div>
       </div>
     </div>`;
@@ -236,15 +267,22 @@ export class Phone {
 
   private renderGarage(s: PhoneState): string {
     const c = s.career;
-    const vehicles = (Object.keys(VEHICLES) as VehicleId[]).map((id) => {
+    const vehicles = VEHICLE_ORDER.map((id) => {
       const v = VEHICLES[id];
       const owned = c.owned.includes(id);
       const current = c.vehicle === id;
       let button: string;
       if (current) button = '<button disabled>In use</button>';
       else if (owned) button = `<button data-use="${id}" ${s.job ? 'disabled' : ''}>${s.job ? 'Finish your job to switch' : 'Use this'}</button>`;
-      else button = `<button data-buy="${id}" ${c.wallet < v.price ? 'disabled' : ''}>Buy · ${ksh(v.price)}</button>`;
-      return `<div class="vehicle ${current ? 'current' : ''}"><h4>${esc(v.name)} <small>${owned ? 'Owned' : ksh(v.price)}</small></h4><p>${esc(v.blurb)}</p>${button}</div>`;
+      else {
+        const cash = cannotBuy(c, id, 'cash');
+        const loan = cannotBuy(c, id, 'loan');
+        const deposit = Math.round(v.price * v.deposit);
+        button = `<div class="buy-row"><button data-buy="${id}" data-mode="cash" ${cash ? 'disabled' : ''}>${cash && cash.startsWith('Needs') ? esc(cash) : `Cash · ${ksh(v.price)}`}</button>
+          <button data-buy="${id}" data-mode="loan" ${loan ? 'disabled' : ''}>${loan && loan.startsWith('Needs') ? 'Licence first' : `Loan · ${ksh(deposit)} down`}</button></div>`;
+      }
+      const facts = `Class ${v.licence} · ${v.fuel} ${v.litresPer100km} L/100km · ${v.tank} L tank · ${ksh(v.dailyCost)}/day`;
+      return `<div class="vehicle ${current ? 'current' : ''}"><h4>${esc(v.name)} <small>${owned ? 'Owned' : ksh(v.price)}</small></h4><p>${esc(v.blurb)}</p><p class="muted small">${esc(facts)}</p>${button}</div>`;
     }).join('');
     const spec = VEHICLES[c.vehicle];
     const ups = (Object.keys(UPGRADES) as UpgradeKey[]).map((k) => {
@@ -259,6 +297,69 @@ export class Phone {
       <div class="app-head" style="background:#c0223f"><h3>Motors</h3><p>Wallet ${ksh(c.wallet)}</p></div>
       <div class="app-body">${vehicles}<h4 style="margin:8px 4px 0">Tune your ${esc(spec.name.toLowerCase())}</h4>${ups}</div>
     </div>`;
+  }
+
+  private renderLoans(s: PhoneState): string {
+    const c = s.career;
+    if (!c.loans.length) return '<div class="offer"><p>No loans. Every shilling is yours.</p></div>';
+    return c.loans.map((l) => {
+      const v = VEHICLES[l.vehicle];
+      const days = Math.ceil(l.balance / l.daily);
+      const warn = l.arrears > 0 ? `<p class="minus">Arrears ${ksh(l.arrears)} · ${l.missed} missed${l.vehicle !== 'boda' ? ' · repossessed after 3' : ''}</p>` : '';
+      return `<div class="offer"><h4>${esc(l.lender)} <span>${ksh(l.balance + l.arrears)}</span></h4>
+        <p>${esc(v.name)} · ${ksh(l.daily)} a day, taken at midnight · about ${days} days left</p>${warn}
+        <button data-payoff="${l.vehicle}" ${c.wallet < l.balance + l.arrears ? 'disabled' : ''}>Pay off now</button></div>`;
+    }).join('');
+  }
+
+  private renderSchool(s: PhoneState): string {
+    const c = s.career;
+    if (s.test) {
+      const t = s.test;
+      return `<div class="app-page"><div class="app-head" style="background:#0b6e4f"><h3>Driving test · class ${t.cls}</h3><p>Follow the checkpoints. Stop fully at STOP points.</p></div>
+        <div class="app-body"><div class="offer active-card"><h4>Checkpoint ${t.index + 1} of ${t.points.length} <span>${t.score}/100</span></h4>
+        <p>${t.stopAt[t.index] ? 'STOP here for 2 seconds' : 'Drive through'} · ${km(distance(s.player, t.points[t.index]))} · ${mmss(t.timeLeft)} left</p>
+        <p class="muted small">Pass mark ${TEST.passMark}. Faults: ${t.faults.length ? esc(t.faults.join(', ')) : 'none yet'}</p>
+        <button data-canceltest>Abandon test</button></div></div></div>`;
+    }
+    const rows = (Object.keys(LICENCES) as LicenceClass[]).map((cls) => {
+      const l = LICENCES[cls];
+      const has = c.licences.includes(cls);
+      const why = canSitTest(c, cls);
+      const busy = s.job ? 'Finish your job first' : null;
+      return `<div class="vehicle ${has ? 'current' : ''}"><h4>${esc(l.name)} <small>${has ? 'Licensed' : ksh(l.fee)}</small></h4>
+        <p>Tested in a ${esc(VEHICLES[l.vehicle].name.toLowerCase())}. 5 checkpoints, 50 km/h limit, no collisions.</p>
+        ${has ? '' : `<button data-test="${cls}" ${why || busy ? 'disabled' : ''}>${esc(why ?? busy ?? `Book test · ${ksh(l.fee)}`)}</button>`}</div>`;
+    }).join('');
+    return `<div class="app-page"><div class="app-head" style="background:#0b6e4f"><h3>Leseni Driving School</h3><p>Lessons and tests. Licences: ${c.licences.join(', ')}</p></div>
+      <div class="app-body">${rows}</div></div>`;
+  }
+
+  private renderFuel(s: PhoneState): string {
+    const c = s.career;
+    const v = VEHICLES[c.vehicle];
+    const have = c.fuel[c.vehicle];
+    const price = FUEL_PRICE[v.fuel];
+    const space = Math.max(0, v.tank - have);
+    const range = (have / v.litresPer100km) * 100;
+    const pct = Math.round((have / v.tank) * 100);
+    const at = s.nearStation;
+    const buy = (litres: number) => {
+      const l = Math.min(space, litres, Math.floor(c.wallet / price));
+      return `<button data-refuel="${litres}" ${!at || l <= 0 ? 'disabled' : ''}>${litres >= 999 ? 'Fill up' : `${litres} L`} · ${ksh(Math.min(space, litres) * price)}</button>`;
+    };
+    return `<div class="app-page"><div class="app-head" style="background:#e2231a"><h3>Mafuta</h3><p>Petrol KSh ${FUEL_PRICE.petrol.toFixed(2)} · Diesel KSh ${FUEL_PRICE.diesel.toFixed(2)} per litre</p></div>
+      <div class="app-body">
+        <div class="offer"><h4>${esc(v.name)} <span>${have.toFixed(1)} / ${v.tank} L</span></h4>
+          <div class="fuel-bar"><i style="width:${pct}%"></i></div>
+          <p>${v.fuel} · about ${km(range * 1000)} left at ${v.litresPer100km} L/100km</p></div>
+        <div class="offer"><h4>${at ? `At ${esc(at)} station` : 'Not at a station'}</h4>
+          <p>${at ? 'Engine off, pump ready.' : 'Stop under a petrol station canopy (red ⛽ on the map) to buy fuel.'}</p>
+          <div class="buy-row">${buy(2)}${buy(5)}${buy(999)}</div></div>
+        <div class="offer"><h4>Run dry? <span>${ksh(JERRYCAN.fee + JERRYCAN.litres * price)}</span></h4>
+          <p>A rider brings ${JERRYCAN.litres} L in a jerrycan to wherever you are, plus a KSh ${JERRYCAN.fee} call-out fee.</p>
+          <button data-jerrycan ${c.wallet < JERRYCAN.fee + JERRYCAN.litres * price || space < 1 ? 'disabled' : ''}>Call for fuel</button></div>
+      </div></div>`;
   }
 
   private renderSettings(s: PhoneState): string {
@@ -286,13 +387,16 @@ export class Phone {
     const canvas = this.screen.querySelector('canvas');
     if (!canvas || !s.map) return;
     const points: { p: { x: number; z: number }; colour: string }[] = [];
-    if (s.job) {
+    if (s.test) {
+      s.test.points.slice(s.test.index).forEach((p, i) => points.push({ p, colour: i === 0 ? '#2de27a' : '#8fe3b4' }));
+    } else if (s.job) {
       const o = s.job.offer;
       const rest = o.type === 'route' ? o.stops.slice(s.job.stop) : [jobTarget(s.job)];
       rest.forEach((p, i) => points.push({ p, colour: i === 0 ? '#ffd23f' : '#b48cff' }));
     } else {
       for (const o of s.offers) if (!cannotTake(o, s.career.vehicle)) points.push({ p: o.from, colour: '#ff6b1a' });
     }
+    for (const p of s.stations) points.push({ p, colour: '#e2231a' });
     drawPhoneMap(canvas, s.map, s.player, points, 1.4 * this.zoom);
   }
 
@@ -306,7 +410,12 @@ export class Phone {
       const offer = s.offers.find((o) => o.id === Number(d.accept));
       if (offer) this.actions.accept(offer);
     } else if (d.cancel !== undefined) this.actions.cancelJob();
-    else if (d.buy) this.actions.buyVehicle(d.buy as VehicleId);
+    else if (d.buy) this.actions.buyVehicle(d.buy as VehicleId, (d.mode as BuyMode) ?? 'cash');
+    else if (d.payoff) this.actions.payOffLoan(d.payoff as VehicleId);
+    else if (d.test) this.actions.bookTest(d.test as LicenceClass);
+    else if (d.canceltest !== undefined) this.actions.cancelTest();
+    else if (d.refuel) this.actions.refuel(Number(d.refuel));
+    else if (d.jerrycan !== undefined) this.actions.callJerrycan();
     else if (d.use) this.actions.useVehicle(d.use as VehicleId);
     else if (d.upgrade) this.actions.buyUpgrade(d.upgrade as UpgradeKey);
     else if (d.zoom) {
