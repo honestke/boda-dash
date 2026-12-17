@@ -1,41 +1,58 @@
 # Boda Dash
 
-A 3D browser game. Ride a motorbike taxi through a city, collect parcels and deliver them before the clock runs out.
+A 3D arcade courier game for the browser. Ride a motorbike taxi through a living city, weave through traffic, chain near misses and deliver parcels before the clock runs out. Spend what you earn on a faster bike.
 
-Built with TypeScript, Three.js and Vite. Runs in any modern browser, on desktop and on phones.
+Built with TypeScript, Three.js and Vite. Runs on desktop and on phones, with no downloads and no sound files: every sound is made live in the browser.
 
-## Play
+## Features
+
+- **A new city every shift**: a downtown of glass towers fading out to low-rise streets, with zebra crossings, street lights, jacaranda trees, rooftop water tanks and neon.
+- **Living streets**: saloons, pickups and painted matatus drive the grid on the left, stop for anything in their lane and turn at junctions. Pedestrians walk the pavements and jump clear of the bike.
+- **Day and night**: a full day cycle with sunset skies, stars, lit windows, glowing neon and a working headlight.
+- **Near-miss combos**: slip past cars at speed to build a combo for extra cash and nitro. Crash and the combo is gone.
+- **Nitro**: a boost with speed lines, a wider camera and an exhaust flame.
+- **Job types**: standard parcels, **express** jobs (double pay, less time) and **fragile** parcels (lose value with every crash, and break after three).
+- **Garage**: upgrade engine, turbo, tyres and nitro tank with your earnings. Progress is saved in the browser.
+- **Juice**: GPS minimap that turns with you, camera shake, sparks, dust, confetti, glow and screen flashes.
+- **Live sound**: engine pitch follows your speed, plus nitro hiss, horn, crashes and delivery chimes.
+
+## Controls
 
 | Action | Keyboard | Touch |
 | --- | --- | --- |
 | Accelerate | W or ↑ | ▲ |
 | Brake / reverse | S, ↓ or Space | ■ |
 | Steer | A D or ← → | ◀ ▶ |
-
-Ride to the **yellow ring** to collect a parcel, then to the **green ring** to deliver it. Every delivery earns points plus a bonus for spare seconds, and adds time for the next job. Jobs get tighter the more you deliver. Hitting a wall costs you most of your speed.
-
-Every game builds a new city from a random seed.
+| Nitro | Shift or N | N₂O |
+| Horn | H | |
+| Sound on/off | M | 🔊 |
+| Pause | P or Esc | ❚❚ |
 
 ## Run it
 
 ```bash
 npm install
 npm run dev      # local dev server
-npm test         # game logic tests
+npm test         # game rule tests
 npm run build    # production build in dist/
 ```
 
+Add `?clock=72` to the URL to start a shift at night.
+
 ## How the code is organised
 
-- `src/logic.ts`: the game rules, with no rendering. City generation, bike physics, collisions, jobs, timer and scoring. All pure functions, so they can be tested.
-- `src/scene.ts`: Three.js models for the city, the bike and rider, and the pickup and drop-off markers.
-- `src/main.ts`: renderer, camera, input, HUD and the game loop.
-- `tests/logic.test.ts`: unit tests for the rules.
+- `src/logic.ts`: all game rules, with no rendering. City generation, bike physics, nitro, collisions, traffic, near misses, jobs, scoring, upgrades and time of day. Pure functions, fully tested.
+- `src/scene.ts`: Three.js models: the city, sky and lighting, bike and rider, cars, and job markers.
+- `src/effects.ts`: particles and pedestrians.
+- `src/minimap.ts`: the rotating GPS map.
+- `src/audio.ts`: Web Audio sound made in code.
+- `src/main.ts`: renderer, glow effect, camera, input, HUD, screens, saving and the game loop.
+- `tests/`: unit tests for the rules.
 
 ## Roadmap
 
-- Sound effects and engine noise
-- Traffic and pedestrians to avoid
-- Fuel and repairs
-- Day and night cycle
-- Online leaderboard
+- Police and rival couriers
+- Rain and puddles
+- Bike paint jobs and rider outfits
+- More districts: market, highway, industrial area
+- Online leaderboard and daily challenge city
