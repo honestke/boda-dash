@@ -1199,3 +1199,32 @@ button.secondary {
 .hud-fuel div { width: 90px; height: 6px; border-radius: 3px; background: rgba(255, 255, 255, 0.2); overflow: hidden; }
 .hud-fuel i { display: block; height: 100%; background: #ffb400; }
 .hud-fuel.low i { background: #ff3d4d; }
+
+/* Phones in landscape: keep the dial clear of the pedals and the pop-ups. */
+@media (pointer: coarse) {
+  .gauges {
+    top: calc(64px + var(--safe-top));
+    bottom: auto;
+  }
+  .dial {
+    width: 96px;
+    height: 96px;
+  }
+  .nitro {
+    font-size: 9px;
+    gap: 5px;
+    margin-top: 2px;
+  }
+  .nitro-bar,
+  .hud-fuel div {
+    width: 70px;
+  }
+  .notice {
+    left: 0;
+    right: 0;
+    margin: 0 auto;
+    width: fit-content;
+    max-width: 46vw;
+    font-size: 12px;
+  }
+}

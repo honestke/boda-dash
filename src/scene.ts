@@ -1105,7 +1105,8 @@ const BRANDS: [string, string][] = [['TWIGA', '#e2231a'], ['SIMBA', '#0a5bd3'], 
 
 /** Pick well-spread kerbside spots on main roads for petrol stations. */
 export function pickStations(world: World, count: number): Station[] {
-  const candidates = world.spots.filter((s) => world.edges[s.edge].major);
+  // Main streets, but not the elevated expressway.
+  const candidates = world.spots.filter((s) => world.edges[s.edge].major && !/expressway/i.test(world.edges[s.edge].name ?? ''));
   const pool = candidates.length > count * 4 ? candidates : world.spots;
   const chosen: Vec2[] = [];
   const out: Station[] = [];
@@ -1171,7 +1172,8 @@ export function buildStations(stations: Station[], petrol: number, diesel: numbe
   const glow = new THREE.MeshStandardMaterial({ color: 0xffffff, emissive: 0xffffff, emissiveIntensity: 0.3 });
   for (const s of stations) {
     const root = new THREE.Group();
-    root.position.set(s.x, 0, s.z);
+    // Set back from the kerb onto the verge (+x is the left of travel; Kenya drives on the left).
+    root.position.set(s.x + Math.cos(s.heading) * 4.5, 0, s.z - Math.sin(s.heading) * 4.5);
     root.rotation.y = s.heading;
     const brand = new THREE.MeshStandardMaterial({ color: s.colour, roughness: 0.4 });
     // Canopy over the kerb lane and forecourt (+x is the left of travel; Kenya drives on the left).

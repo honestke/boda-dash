@@ -519,7 +519,7 @@ export interface Job {
 }
 
 export const JOB = {
-  reach: 5, // metres from the point that counts as arrived
+  reach: 6.5, // metres from the point that counts as arrived (big vehicles park further out)
   stopSpeed: 2.5, // must be at or below this to load passengers (m/s)
   holdTime: 1.2, // seconds to wait while people get in or out
   loadTime: 3, // seconds to load or unload cargo
