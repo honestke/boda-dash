@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
+    <meta name="description" content="Boda Dash: race a motorbike taxi through the city and deliver parcels before time runs out." />
+    <title>Boda Dash</title>
+  </head>
+  <body>
+    <canvas id="game"></canvas>
+
+    <div id="hud" hidden>
+      <div class="hud-top">
+        <div class="stat"><span class="label">Score</span><span id="score">0</span></div>
+        <div class="stat"><span class="label">Time</span><span id="time">0</span></div>
+        <div class="stat"><span class="label">Delivered</span><span id="delivered">0</span></div>
+      </div>
+      <div class="task-pill"><span id="task" data-phase="pickup">Collect the parcel</span> · <span id="dist">0 m</span></div>
+      <div id="speed" class="speed">0 km/h</div>
+      <div id="toast" class="toast"></div>
+      <div class="touch">
+        <div class="touch-group">
+          <button data-touch="left" aria-label="Steer left">◀</button>
+          <button data-touch="right" aria-label="Steer right">▶</button>
+        </div>
+        <div class="touch-group">
+          <button data-touch="brake" aria-label="Brake">■</button>
+          <button data-touch="gas" class="gas" aria-label="Accelerate">▲</button>
+        </div>
+      </div>
+    </div>
+
+    <section id="start-screen" class="screen">
+      <div class="card">
+        <h1>Boda Dash</h1>
+        <p class="tagline">Collect parcels. Beat the clock. Don't hit the walls.</p>
+        <ul class="howto">
+          <li><b>W / ↑</b> accelerate · <b>S / ↓</b> brake · <b>A D / ← →</b> steer</li>
+          <li>Ride to the <span class="dot yellow"></span> yellow ring to collect, then the <span class="dot green"></span> green ring to deliver.</li>
+          <li>Faster deliveries earn more points and more time.</li>
+        </ul>
+        <button class="primary" data-start>Start riding</button>
+        <p id="start-best" class="best"></p>
+      </div>
+    </section>
+
+    <section id="over-screen" class="screen" hidden>
+      <div class="card">
+        <h2>Time's up</h2>
+        <p class="big" id="final-score">0</p>
+        <p id="final-detail"></p>
+        <p id="best-line" class="best"></p>
+        <button class="primary" data-start>Ride again</button>
+      </div>
+    </section>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
