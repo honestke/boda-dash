@@ -10,7 +10,11 @@ import {
   type Offer,
   type VehicleId,
   COMMISSION,
+  FOOD,
   FUEL_PRICE,
+  RENT,
+  STORY,
+  demandAt,
   JERRYCAN,
   LICENCES,
   TEST,
@@ -52,6 +56,7 @@ export interface PhoneActions {
   bookTest(cls: LicenceClass): void;
   cancelTest(): void;
   refuel(litres: number): void;
+  eat(food: string): void;
   callJerrycan(): void;
   useVehicle(id: VehicleId): void;
   buyUpgrade(key: UpgradeKey): void;
@@ -59,13 +64,15 @@ export interface PhoneActions {
   close(): void;
 }
 
-type AppId = 'home' | 'deliveries' | 'rides' | 'routes' | 'cargo' | 'wallet' | 'map' | 'garage' | 'school' | 'fuel' | 'settings';
+type AppId = 'story' | 'food' | 'home' | 'deliveries' | 'rides' | 'routes' | 'cargo' | 'wallet' | 'map' | 'garage' | 'school' | 'fuel' | 'settings';
 
 const APPS: { id: Exclude<AppId, 'home'>; name: string; icon: string; colour: string; jobs?: JobType }[] = [
   { id: 'deliveries', name: 'Haraka', icon: '📦', colour: '#ff6b1a', jobs: 'delivery' },
   { id: 'rides', name: 'Safiri', icon: '🚕', colour: '#111111', jobs: 'ride' },
   { id: 'routes', name: 'Stage', icon: '🚌', colour: '#7b2dff', jobs: 'route' },
   { id: 'cargo', name: 'Mizigo', icon: '🛻', colour: '#8a5a2b', jobs: 'cargo' },
+  { id: 'story', name: 'Maisha', icon: '💬', colour: '#25a244' },
+  { id: 'food', name: 'Chakula', icon: '🍲', colour: '#d9822b' },
   { id: 'fuel', name: 'Mafuta', icon: '⛽', colour: '#e2231a' },
   { id: 'school', name: 'Leseni', icon: '🪪', colour: '#0b6e4f' },
   { id: 'map', name: 'Ramani', icon: '🗺️', colour: '#2a7de1' },
@@ -75,7 +82,7 @@ const APPS: { id: Exclude<AppId, 'home'>; name: string; icon: string; colour: st
 ];
 
 const APP_INFO: Record<JobType, { title: string; blurb: string; empty: string }> = {
-  delivery: { title: 'Haraka Deliveries', blurb: 'Parcels across the CBD. Faster = bigger tip.', empty: 'No parcels right now. New orders arrive every few seconds.' },
+  delivery: { title: 'Haraka Deliveries', blurb: 'Parcels across the CBD. Faster = bigger tip.', empty: 'No parcels right now. Orders are scarce: wait near busy streets, and try the lunch (12–2) and evening (5–8) rush.' },
   ride: { title: 'Safiri Rides', blurb: 'Pick up passengers. Stop fully so they can get in.', empty: 'No ride requests right now.' },
   route: { title: 'Stage Matatu Routes', blurb: 'Run a route, stop at each stage, collect fares. KSh 70 a head.', empty: 'No routes open right now.' },
   cargo: { title: 'Mizigo Logistics', blurb: 'Move goods by pickup. Stop 3 s to load and unload. Heavy loads slow you down.', empty: 'No loads right now.' },
@@ -85,6 +92,11 @@ const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`)
 const ksh = (n: number) => `KSh ${Math.round(n).toLocaleString()}`;
 const mmss = (s: number) => `${Math.floor(Math.max(0, s) / 60)}:${String(Math.floor(Math.max(0, s) % 60)).padStart(2, '0')}`;
 const km = (m: number) => (m < 1000 ? `${Math.round(m / 10) * 10} m` : `${(m / 1000).toFixed(1)} km`);
+
+function demandLabel(t: number): string {
+  const d = demandAt(t);
+  return d >= 1 ? '🔥 Rush hour: lots of orders' : d >= 0.7 ? 'Morning rush: orders picking up' : d >= 0.4 ? 'Quiet: few orders' : '🌙 Night: almost no orders';
+}
 
 export class Phone {
   isOpen = false;
@@ -168,7 +180,7 @@ export class Phone {
     const job = s.job ? `${s.job.offer.id}:${s.job.phase}:${s.job.stop}` : '-';
     const minute = this.app === 'home' ? clockText(s.time) : '';
     const near = ['deliveries', 'rides', 'routes', 'cargo', 'fuel'].includes(this.app) ? Math.round(s.player.x / 50) + ':' + Math.round(s.player.z / 50) : '';
-    return [this.app, offerIds, job, s.career.wallet, s.career.vehicle, s.career.owned.join(), JSON.stringify(s.career.upgrades), JSON.stringify(s.settings), minute, near, s.career.licences.join(), JSON.stringify(s.career.loans), Math.round(s.career.fuel[s.career.vehicle] * 2), s.nearStation, s.test ? s.test.index + ':' + s.test.score : '-'].join('|');
+    return [this.app, offerIds, job, s.career.wallet, s.career.vehicle, s.career.owned.join(), JSON.stringify(s.career.upgrades), JSON.stringify(s.settings), minute, near, s.career.licences.join(), JSON.stringify(s.career.loans), Math.round(s.career.fuel[s.career.vehicle] * 2), Math.round(s.career.energy / 5), s.career.story, s.nearStation, s.test ? s.test.index + ':' + s.test.score : '-'].join('|');
   }
 
   private render(s: PhoneState): string {
@@ -187,6 +199,10 @@ export class Phone {
         return this.renderSchool(s);
       case 'fuel':
         return this.renderFuel(s);
+      case 'food':
+        return this.renderFood(s);
+      case 'story':
+        return this.renderStory(s);
       case 'wallet':
         return this.renderWallet(s);
       case 'garage':
@@ -208,6 +224,7 @@ export class Phone {
     return `<div class="home">
       <p class="home-time">${clockText(s.time)}</p>
       <p class="home-date">Nairobi · ${esc(VEHICLES[s.career.vehicle].name)}</p>
+      <p class="home-date">${demandLabel(s.time)}</p>
       <div class="apps">${apps}</div>
     </div>`;
   }
@@ -281,7 +298,7 @@ export class Phone {
         button = `<div class="buy-row"><button data-buy="${id}" data-mode="cash" ${cash ? 'disabled' : ''}>${cash && cash.startsWith('Needs') ? esc(cash) : `Cash · ${ksh(v.price)}`}</button>
           <button data-buy="${id}" data-mode="loan" ${loan ? 'disabled' : ''}>${loan && loan.startsWith('Needs') ? 'Licence first' : `Loan · ${ksh(deposit)} down`}</button></div>`;
       }
-      const facts = `Class ${v.licence} · ${v.fuel} ${v.litresPer100km} L/100km · ${v.tank} L tank · ${ksh(v.dailyCost)}/day`;
+      const facts = v.pedal ? `No licence · no fuel, pedal power · ${ksh(v.dailyCost)}/day` : `Class ${v.licence} · ${v.fuel} ${v.litresPer100km} L/100km · ${v.tank} L tank · ${ksh(v.dailyCost)}/day`;
       return `<div class="vehicle ${current ? 'current' : ''}"><h4>${esc(v.name)} <small>${owned ? 'Owned' : ksh(v.price)}</small></h4><p>${esc(v.blurb)}</p><p class="muted small">${esc(facts)}</p>${button}</div>`;
     }).join('');
     const spec = VEHICLES[c.vehicle];
@@ -305,7 +322,7 @@ export class Phone {
     return c.loans.map((l) => {
       const v = VEHICLES[l.vehicle];
       const days = Math.ceil(l.balance / l.daily);
-      const warn = l.arrears > 0 ? `<p class="minus">Arrears ${ksh(l.arrears)} · ${l.missed} missed${l.vehicle !== 'boda' ? ' · repossessed after 3' : ''}</p>` : '';
+      const warn = l.arrears > 0 ? `<p class="minus">Arrears ${ksh(l.arrears)} · ${l.missed} missed · repossessed after 3</p>` : '';
       return `<div class="offer"><h4>${esc(l.lender)} <span>${ksh(l.balance + l.arrears)}</span></h4>
         <p>${esc(v.name)} · ${ksh(l.daily)} a day, taken at midnight · about ${days} days left</p>${warn}
         <button data-payoff="${l.vehicle}" ${c.wallet < l.balance + l.arrears ? 'disabled' : ''}>Pay off now</button></div>`;
@@ -335,9 +352,35 @@ export class Phone {
       <div class="app-body">${rows}</div></div>`;
   }
 
+  private renderStory(s: PhoneState): string {
+    const c = s.career;
+    const rows = STORY.map((ch, i) => {
+      const state = i < c.story ? 'done' : i === c.story ? 'now' : 'later';
+      if (state === 'later') return `<div class="offer muted"><h4>${i + 1}. ???</h4></div>`;
+      return `<div class="offer ${state === 'now' ? 'active-card' : ''}"><h4>${i + 1}. ${esc(ch.title)} <span>${state === 'done' ? '✓' : 'Now'}</span></h4>
+        <p><b>${esc(ch.from)}:</b> ${esc(ch.text)}</p><p class="small">🎯 ${esc(ch.goal)}</p></div>`;
+    }).join('');
+    return `<div class="app-page"><div class="app-head" style="background:#25a244"><h3>Maisha</h3><p>Messages and your road from a bicycle to a fleet</p></div>
+      <div class="app-body">${rows}</div></div>`;
+  }
+
+  private renderFood(s: PhoneState): string {
+    const c = s.career;
+    const pct = Math.round(c.energy);
+    const rows = FOOD.map((f) => `<div class="offer"><h4>${esc(f.name)} <span>${ksh(f.price)}</span></h4><p>+${f.energy}% energy</p>
+      <button data-eat="${f.id}" ${c.wallet < f.price || pct >= 100 ? 'disabled' : ''}>Buy and eat</button></div>`).join('');
+    return `<div class="app-page"><div class="app-head" style="background:#d9822b"><h3>Chakula</h3><p>Kibanda food by the roadside</p></div>
+      <div class="app-body"><div class="offer"><h4>Your energy <span>${pct}%</span></h4><div class="fuel-bar"><i style="width:${pct}%"></i></div>
+        <p class="small">Pedalling burns energy fast; driving slowly too. Below ${8}% you can barely move. Sleep at midnight restores you. Rent is ${ksh(RENT.daily)} a night.</p></div>${rows}</div></div>`;
+  }
+
   private renderFuel(s: PhoneState): string {
     const c = s.career;
     const v = VEHICLES[c.vehicle];
+    if (v.tank === 0) {
+      return `<div class="app-page"><div class="app-head" style="background:#e2231a"><h3>Mafuta</h3><p>Petrol KSh ${FUEL_PRICE.petrol.toFixed(2)} · Diesel KSh ${FUEL_PRICE.diesel.toFixed(2)} per litre</p></div>
+        <div class="app-body"><div class="offer"><h4>No tank</h4><p>Your bicycle runs on chai and chapati. Open Chakula to eat.</p></div></div></div>`;
+    }
     const have = c.fuel[c.vehicle];
     const price = FUEL_PRICE[v.fuel];
     const space = Math.max(0, v.tank - have);
@@ -415,6 +458,7 @@ export class Phone {
     else if (d.test) this.actions.bookTest(d.test as LicenceClass);
     else if (d.canceltest !== undefined) this.actions.cancelTest();
     else if (d.refuel) this.actions.refuel(Number(d.refuel));
+    else if (d.eat) this.actions.eat(d.eat);
     else if (d.jerrycan !== undefined) this.actions.callJerrycan();
     else if (d.use) this.actions.useVehicle(d.use as VehicleId);
     else if (d.upgrade) this.actions.buyUpgrade(d.upgrade as UpgradeKey);

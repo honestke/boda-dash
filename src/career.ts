@@ -20,17 +20,18 @@ import type { Spot } from './world';
 
 // ---------- Vehicles ----------
 
-export type VehicleId = 'boda' | 'saloon' | 'pickup' | 'matatu';
+export type VehicleId = 'bicycle' | 'boda' | 'saloon' | 'pickup' | 'matatu';
 export type JobType = 'delivery' | 'ride' | 'route' | 'cargo';
 export type LicenceClass = 'A' | 'B' | 'C1' | 'D1';
-export type FuelType = 'petrol' | 'diesel';
+export type FuelType = 'petrol' | 'diesel' | 'none';
 
 export interface VehicleSpec {
   id: VehicleId;
   name: string;
   blurb: string;
   price: number; // cash price (used, roadworthy; the boda is new)
-  licence: LicenceClass;
+  licence: LicenceClass | null; // null: no licence needed
+  pedal?: boolean; // human powered: uses the rider's energy, not fuel
   radius: number; // collision radius in metres
   stats: BikeStats;
   seats: number; // passengers it can carry
@@ -49,13 +50,22 @@ export interface VehicleSpec {
 }
 
 export const VEHICLES: Record<VehicleId, VehicleSpec> = {
+  bicycle: {
+    id: 'bicycle', name: 'Bicycle (second-hand roadster)', blurb: 'Where everyone starts. Short deliveries, no fuel, but your legs get tired.',
+    price: 9_500, licence: null, pedal: true, radius: 0.8,
+    stats: { maxSpeed: 7, maxReverse: 1.5, accel: 2.2, brake: 9, drag: 1.4, turnRate: 2.3, nitroCapacity: 1.5 },
+    seats: 0, payload: 0.02, jobs: ['delivery'], upgradeScale: 0.4, avgSpeed: 4.5,
+    fuel: 'none', litresPer100km: 0, tank: 0,
+    dailyCost: 20, dailyCostText: 'Puncture repairs and chain oil',
+    deposit: 1, loanDays: 1, loanRate: 0,
+  },
   boda: {
     id: 'boda', name: 'Boda boda (150cc)', blurb: 'Weaves through traffic. Parcels and small deliveries.',
     price: 135_000, licence: 'A', radius: 0.9, stats: BASE_STATS, seats: 0, payload: 0.05,
     jobs: ['delivery'], upgradeScale: 3, avgSpeed: 10,
     fuel: 'petrol', litresPer100km: 2.6, tank: 11,
     dailyCost: 50, dailyCostText: 'Insurance and stage fee',
-    deposit: 0, loanDays: 480, loanRate: 0.3,
+    deposit: 0.1, loanDays: 540, loanRate: 0.3,
   },
   saloon: {
     id: 'saloon', name: 'Saloon car (used)', blurb: 'Up to 3 passengers on ride-hailing apps, plus deliveries.',
@@ -86,10 +96,10 @@ export const VEHICLES: Record<VehicleId, VehicleSpec> = {
   },
 };
 
-export const VEHICLE_ORDER: VehicleId[] = ['boda', 'saloon', 'matatu', 'pickup'];
+export const VEHICLE_ORDER: VehicleId[] = ['bicycle', 'boda', 'saloon', 'pickup', 'matatu'];
 
 /** Pump prices per litre (Nairobi, regulated monthly). */
-export const FUEL_PRICE: Record<FuelType, number> = { petrol: 177.3, diesel: 167.4 };
+export const FUEL_PRICE: Record<FuelType, number> = { petrol: 177.3, diesel: 167.4, none: 0 };
 
 /** Stats for a vehicle with its upgrades, slowed by the weight it is carrying. */
 export function vehicleStats(id: VehicleId, u: Upgrades, loadTonnes = 0): BikeStats {
@@ -154,6 +164,8 @@ export interface Career {
   day: number; // last day running costs were charged
   trips: number;
   rides: number; // ride-hail trips, needed for the PSV licence
+  energy: number; // the rider's strength, 0..100: pedalling drains it, food and sleep restore it
+  story: number; // chapters of the life story completed
   ratingSum: number;
   ratingCount: number;
   bestCombo: number;
@@ -161,6 +173,7 @@ export interface Career {
 }
 
 const LENDERS: Record<VehicleId, string> = {
+  bicycle: '',
   boda: 'Pikipiki Credit',
   saloon: 'Gari Finance',
   pickup: 'Gari Finance',
@@ -175,24 +188,25 @@ export function loanFor(id: VehicleId): Loan {
 }
 
 export function newCareer(): Career {
-  const boda = loanFor('boda');
   return {
-    wallet: 1_000,
-    owned: ['boda'],
-    vehicle: 'boda',
-    upgrades: { boda: { ...NO_UPGRADES }, saloon: { ...NO_UPGRADES }, pickup: { ...NO_UPGRADES }, matatu: { ...NO_UPGRADES } },
-    licences: ['A'],
-    fuel: { boda: 3, saloon: 0, pickup: 0, matatu: 0 },
-    loans: [boda],
+    wallet: 500,
+    owned: ['bicycle'],
+    vehicle: 'bicycle',
+    upgrades: { bicycle: { ...NO_UPGRADES }, boda: { ...NO_UPGRADES }, saloon: { ...NO_UPGRADES }, pickup: { ...NO_UPGRADES }, matatu: { ...NO_UPGRADES } },
+    licences: [],
+    fuel: { bicycle: 0, boda: 0, saloon: 0, pickup: 0, matatu: 0 },
+    loans: [],
     day: 0,
     trips: 0,
     rides: 0,
+    energy: 100,
+    story: 0,
     ratingSum: 0,
     ratingCount: 0,
     bestCombo: 0,
     history: [
-      { text: 'Cash in hand', amount: 1_000, time: 0 },
-      { text: `Boda on loan from ${boda.lender}: KSh ${boda.daily}/day`, amount: 0, time: 0 },
+      { text: 'Cash in hand', amount: 500, time: 0 },
+      { text: 'Second-hand bicycle from a cousin', amount: 0, time: 0 },
     ],
   };
 }
@@ -212,8 +226,9 @@ export type BuyMode = 'cash' | 'loan';
 export function cannotBuy(c: Career, id: VehicleId, mode: BuyMode): string | null {
   const spec = VEHICLES[id];
   if (c.owned.includes(id)) return 'Owned';
-  if (!c.licences.includes(spec.licence)) return `Needs class ${spec.licence} licence`;
+  if (spec.licence && !c.licences.includes(spec.licence)) return `Needs class ${spec.licence} licence`;
   if (mode === 'loan') {
+    if (spec.pedal) return 'Cash only';
     if (c.loans.some((l) => l.arrears > 0)) return 'Clear your loan arrears first';
     const deposit = Math.round(spec.price * spec.deposit);
     if (c.wallet < deposit) return `Deposit KSh ${deposit.toLocaleString()}`;
@@ -260,7 +275,9 @@ export type DayEvent =
 
 /** Late fee added to arrears for each missed day. */
 export const LATE_FEE = 0.1;
-/** Missed days before the lender takes the vehicle back (the boda is never taken). */
+/** Rent for a bedsitter in Kayole, charged every night. */
+export const RENT = { daily: 200, text: 'Rent: bedsitter in Kayole' };
+/** Missed days before the lender takes the vehicle back. */
 export const REPOSSESS_AFTER = 3;
 
 /**
@@ -274,6 +291,9 @@ export function settleDays(c: Career, time: number): { career: Career; events: D
   let career = c;
   const events: DayEvent[] = [];
   for (let d = c.day + 1; d <= today; d++) {
+    career = addMoney(career, -RENT.daily, RENT.text, time);
+    events.push({ type: 'paid', text: RENT.text, amount: RENT.daily });
+    career = { ...career, energy: 100 }; // a night's sleep
     for (const id of career.owned) {
       const spec = VEHICLES[id];
       career = addMoney(career, -spec.dailyCost, `${spec.dailyCostText} (${id})`, time);
@@ -291,10 +311,10 @@ export function settleDays(c: Career, time: number): { career: Career; events: D
         const fee = Math.round(loan.daily * LATE_FEE);
         const next = { ...loan, arrears: loan.arrears + loan.daily + fee, missed: loan.missed + 1, balance: loan.balance - Math.min(loan.balance, loan.daily) };
         events.push({ type: 'missed', loan: next });
-        if (next.missed >= REPOSSESS_AFTER && loan.vehicle !== 'boda') {
+        if (next.missed >= REPOSSESS_AFTER) {
           events.push({ type: 'repossessed', vehicle: loan.vehicle });
           const owned = career.owned.filter((v) => v !== loan.vehicle);
-          career = { ...career, owned, vehicle: owned.includes(career.vehicle) ? career.vehicle : 'boda' };
+          career = { ...career, owned, vehicle: owned.includes(career.vehicle) ? career.vehicle : 'bicycle' };
           career = addMoney(career, 0, `${VEHICLES[loan.vehicle].name} repossessed by ${loan.lender}`, time);
           continue;
         }
@@ -314,6 +334,29 @@ export function fuelUsed(id: VehicleId, metres: number, throttle: number, boosti
   const load = 0.75 + 0.45 * Math.max(0, throttle) + (boosting ? 1.2 : 0);
   const idle = (spec.litresPer100km * 0.08) / 3600; // litres per second at idle
   return (metres / 100_000) * spec.litresPer100km * load + idle * dt;
+}
+
+/** Energy (0..100) the rider uses per second: pedalling is hard work, driving only a little. */
+export function energyUsed(id: VehicleId, throttle: number, boosting: boolean, dt: number): number {
+  const legs = VEHICLES[id].pedal ? 0.24 * Math.max(0, throttle) + (boosting ? 0.8 : 0) : 0;
+  return (0.04 + legs) * dt;
+}
+
+/** Below this energy the rider is exhausted and can only crawl. */
+export const TIRED = 8;
+
+/** Food from roadside kiosks and kibandas. */
+export const FOOD = [
+  { id: 'chai', name: 'Chai na mandazi', price: 60, energy: 30 },
+  { id: 'chapati', name: 'Chapati na maharagwe', price: 130, energy: 60 },
+  { id: 'ugali', name: 'Ugali, sukuma na nyama', price: 250, energy: 100 },
+] as const;
+
+export function eat(c: Career, foodId: string, time: number): Career | null {
+  const f = FOOD.find((x) => x.id === foodId);
+  if (!f || c.wallet < f.price || c.energy >= 100) return null;
+  const fed = addMoney(c, -f.price, f.name, time);
+  return { ...fed, energy: Math.min(100, c.energy + f.energy) };
 }
 
 /** Litres a jerrycan delivery brings, and its call-out fee. */
@@ -398,11 +441,12 @@ const round10 = (n: number) => Math.round(n / 10) * 10;
 
 export function makeOffer(rng: () => number, spots: Spot[], type: JobType, near: Vec2, id: number, now: number, vehicle: VehicleId): Offer {
   const speed = VEHICLES[vehicle].avgSpeed;
-  const expires = now + 45 + rng() * 45;
+  const expires = now + 20 + rng() * 25; // other riders are waiting for it too
   const base = { id, type, passengers: 0, tonnes: 0, expires };
   if (type === 'delivery') {
-    const from = farSpot(rng, spots, near, 120, 500);
-    const to = farSpot(rng, spots, from, 350, 1300);
+    const legs = VEHICLES[vehicle].pedal; // bicycle couriers get the short hops
+    const from = farSpot(rng, spots, near, legs ? 80 : 120, legs ? 350 : 500);
+    const to = farSpot(rng, spots, from, legs ? 250 : 350, legs ? 900 : 1300);
     const roll = rng();
     const kind: DeliveryKind = roll < 0.2 ? 'express' : roll < 0.4 ? 'fragile' : 'standard';
     const km = (distance(near, from) + distance(from, to)) / 1000;
@@ -459,7 +503,28 @@ export function makeOffer(rng: () => number, spots: Spot[], type: JobType, near:
   };
 }
 
-/** Drop expired offers and top each app up to `perType` fresh ones. */
+/** How busy the apps are at this time of day: lunch and the evening rush are best, nights are dead. */
+export function demandAt(time: number): number {
+  const h = ((time / DAY_LENGTH + 0.4) % 1) * 24;
+  if (h >= 12 && h < 14) return 1;
+  if (h >= 17 && h < 20.5) return 1;
+  if (h >= 7 && h < 9.5) return 0.75;
+  if (h >= 22 || h < 6) return 0.12;
+  return 0.4;
+}
+
+/** Order flow: chance per app of a new offer each refresh (every 3 s), at full demand and trust. */
+export const MARKET = { chance: 0.12, maxPerType: 2 };
+
+/** How much the apps trust you: new riders and low ratings are sent fewer orders. */
+export function trust(stars: number, trips: number): number {
+  return Math.min(1, 0.55 + trips * 0.03) * Math.max(0.3, Math.min(1, (stars - 2.5) / 2.5));
+}
+
+/**
+ * Drop expired offers and, now and then, add a new one. Orders are scarce: they
+ * come in by chance, more at rush hour, fewer to new or badly rated riders.
+ */
 export function refreshOffers(
   offers: Offer[],
   rng: () => number,
@@ -468,19 +533,23 @@ export function refreshOffers(
   now: number,
   vehicle: VehicleId,
   nextId: () => number,
-  perType = 3,
+  stars = 5,
+  trips = 0,
 ): { offers: Offer[]; added: Offer[] } {
   const kept = offers.filter((o) => o.expires > now);
   const added: Offer[] = [];
+  const chance = MARKET.chance * demandAt(now) * trust(stars, trips);
   for (const type of ['delivery', 'ride', 'route', 'cargo'] as JobType[]) {
-    const have = kept.filter((o) => o.type === type).length;
-    for (let i = have; i < perType; i++) {
-      // Stagger new offers so they do not all arrive at once.
-      if (have > 0 && rng() < 0.7) continue;
-      added.push(makeOffer(rng, spots, type, near, nextId(), now, vehicle));
-    }
+    if (kept.filter((o) => o.type === type).length >= MARKET.maxPerType) continue;
+    if (rng() < chance) added.push(makeOffer(rng, spots, type, near, nextId(), now, vehicle));
   }
   return { offers: [...kept, ...added], added };
+}
+
+/** Did another rider or driver grab the order first? Likelier with a poor rating. Matatu routes are yours. */
+export function beatenToIt(offer: Offer, stars: number, rng: () => number): boolean {
+  if (offer.type === 'route') return false;
+  return rng() < Math.min(0.5, Math.max(0.1, 0.35 - (stars - 4) * 0.2));
 }
 
 /** Why the current vehicle cannot take this offer, or null if it can. */
@@ -775,4 +844,71 @@ export function stepStreak(s: Streak, misses: number, crashed: boolean, dt: numb
     lost = true;
   }
   return { streak: { combo, timer, best }, bonus, nitro: misses * STREAK.nitro, lost };
+}
+
+// ---------- Life story ----------
+
+export interface Chapter {
+  title: string;
+  from: string; // who sends the message
+  text: string;
+  goal: string;
+  done(c: Career): boolean;
+}
+
+/** A hustler's road from a bicycle to owning a matatu and a pickup. */
+export const STORY: Chapter[] = [
+  {
+    title: 'Kuja Nairobi', from: 'Mama',
+    text: 'You have reached Nairobi with KSh 500 and your cousin\'s old bicycle. Rent is KSh 200 every night. Eat, work hard, and call me.',
+    goal: 'Finish 5 Haraka deliveries by bicycle', done: (c) => c.trips >= 5,
+  },
+  {
+    title: 'Leseni ya pikipiki', from: 'Kevo (boda rider)',
+    text: 'Bicycle money is small, my friend. Save for riding school, pass your class A test, then we talk about a boda.',
+    goal: 'Get a class A licence (KSh 7,500)', done: (c) => c.licences.includes('A'),
+  },
+  {
+    title: 'Boda ya kwanza', from: 'Pikipiki Credit',
+    text: 'Congratulations on your licence. Pay a 10% deposit (KSh 13,500) and ride away a new 150cc boda. Repayments are daily, no excuses.',
+    goal: 'Get a boda on loan or in cash', done: (c) => c.owned.includes('boda'),
+  },
+  {
+    title: 'Hustle', from: 'Mama',
+    text: 'I hear you have a pikipiki now! Do not miss the loan payments, they will take it. Build your name on the apps.',
+    goal: 'Reach 40 trips with a rating of 4.5 or more', done: (c) => c.trips >= 40 && rating(c) >= 4.5,
+  },
+  {
+    title: 'Gari ndogo', from: 'Leseni Driving School',
+    text: 'Ready for four wheels? Class B lessons and test: KSh 15,000.',
+    goal: 'Get a class B licence', done: (c) => c.licences.includes('B'),
+  },
+  {
+    title: 'Safiri driver', from: 'Gari Finance',
+    text: 'A clean used saloon for ride-hailing: 10% down, daily repayments. Passengers pay better than parcels.',
+    goal: 'Own a saloon car', done: (c) => c.owned.includes('saloon'),
+  },
+  {
+    title: 'Jina kwa apps', from: 'Kevo',
+    text: 'The SACCO wants 10 ride-hail trips on your record before PSV training. Keep your stars high.',
+    goal: 'Finish 10 Safiri rides', done: (c) => c.rides >= 10,
+  },
+  {
+    title: 'Biashara', from: 'Uncle Njoro',
+    text: 'Matatu or pickup? A matatu brings daily fares; a pickup moves goods for shops and hotels. Choose your road.',
+    goal: 'Own a pickup or a matatu', done: (c) => c.owned.includes('pickup') || c.owned.includes('matatu'),
+  },
+  {
+    title: 'Mwenye fleet', from: 'Mama',
+    text: 'People in the village say you are now a big man in Nairobi. Finish paying, and the logbooks are yours.',
+    goal: 'Own a pickup and a matatu with no loans', done: (c) => c.owned.includes('pickup') && c.owned.includes('matatu') && c.loans.length === 0,
+  },
+];
+
+/** Chapters finished since the last check; the caller shows the next chapter's message. */
+export function advanceStory(c: Career): { career: Career; finished: Chapter[] } {
+  const finished: Chapter[] = [];
+  let story = c.story;
+  while (story < STORY.length && STORY[story].done(c)) finished.push(STORY[story++]);
+  return { career: story === c.story ? c : { ...c, story }, finished };
 }

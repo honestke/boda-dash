@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { Sky } from 'three/addons/objects/Sky.js';
+import { HDRLoader } from 'three/addons/loaders/HDRLoader.js';
 import { mergeGeometries, mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js';
 import { makeRng, type Vec2 } from './logic';
 import { type World, nearestEdge, pointInPolygon } from './world';
@@ -18,6 +19,7 @@ import {
   kerb,
   leaves,
   paving,
+  photo,
   repeat,
   roof,
   setTextureQuality,
@@ -26,6 +28,7 @@ import {
 } from './textures';
 import {
   MAT,
+  buildBicycle,
   buildMotorbike,
   buildPerson,
   carWheel,
@@ -288,7 +291,7 @@ export function buildCity(world: World, quality: 'high' | 'low'): CityView {
   const span = Math.max(maxX - minX, maxZ - minZ) + 1600;
 
   // Ground: red murram soil with scrub, beyond the mapped area.
-  const soilSet = repeat(soil(), span / 10);
+  const soilSet = photo(repeat(soil(), span / 10), 'red_laterite_soil_stones', 5);
   const ground = new THREE.Mesh(new THREE.PlaneGeometry(span, span), pbrMaterial(soilSet));
   ground.rotation.x = -Math.PI / 2;
   ground.position.set(cx, 0, cz);
@@ -296,7 +299,7 @@ export function buildCity(world: World, quality: 'high' | 'low'): CityView {
   group.add(ground);
 
   // Parks.
-  const grassSet = repeat(grass(), 1 / 8);
+  const grassSet = photo(repeat(grass(), 1 / 8), 'sparse_grass', 4);
   const parkMb = new MeshBuilder();
   for (const park of world.parks) {
     const faces = THREE.ShapeUtils.triangulateShape(park.map((p) => new THREE.Vector2(p.x, p.z)), []);
@@ -309,8 +312,8 @@ export function buildCity(world: World, quality: 'high' | 'low'): CityView {
   group.add(parks);
 
   // Roads, pavements and kerbs.
-  const paveSet = repeat(paving(), 1 / 2.4);
-  const roadSet = repeat(asphalt(), 1 / 6);
+  const paveSet = photo(repeat(paving(), 1 / 2.4), 'interlocking_concrete_pavers', 2.4 / 1.8);
+  const roadSet = photo(repeat(asphalt(), 1 / 6), 'asphalt_02', 2);
   const kerbPlain = repeat(kerb(false), 1 / 0.6, 1 / 2);
   const kerbPainted = repeat(kerb(true), 1 / 0.6, 1 / 2);
 
@@ -534,8 +537,10 @@ export function buildCity(world: World, quality: 'high' | 'low'): CityView {
   const shopMat = pbrMaterial(shopSet, { emissiveMap: shopSet.emissiveMap, emissive: 0xffffff, emissiveIntensity: 0 });
   const shopMesh = new THREE.Mesh(shops.build(), shopMat);
   shopMesh.receiveShadow = true;
-  const roofSet = repeat(roof(), 1 / 12);
-  const canopyMesh = new THREE.Mesh(canopies.build(), pbrMaterial(roofSet, { color: 0xd8d2c4 }));
+  const roofSet = photo(repeat(roof(), 1 / 12), 'dirty_concrete', 4);
+  // Mabati (corrugated iron) verandas over the shops.
+  const mabati = photo(repeat(roof(7), 1 / 12), 'rusty_corrugated_iron', 6);
+  const canopyMesh = new THREE.Mesh(canopies.build(), pbrMaterial(mabati, { metalness: 0.4 }));
   canopyMesh.castShadow = canopyMesh.receiveShadow = true;
   const roofMesh = new THREE.Mesh(roofs.build(), pbrMaterial(roofSet, { vertexColors: true }));
   roofMesh.castShadow = roofMesh.receiveShadow = true;
@@ -719,14 +724,22 @@ function envSkyMaterial(): THREE.ShaderMaterial {
       ground: { value: new THREE.Color() },
       sunDir: { value: new THREE.Vector3(0, 1, 0) },
       sunColour: { value: new THREE.Color() },
+      hdr: { value: null as THREE.Texture | null },
+      hdrMix: { value: 0 },
     },
     vertexShader: 'varying vec3 vDir; void main(){ vDir = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
     fragmentShader: `
-      uniform vec3 top; uniform vec3 horizon; uniform vec3 ground; uniform vec3 sunDir; uniform vec3 sunColour;
+      uniform vec3 top; uniform vec3 horizon; uniform vec3 ground; uniform vec3 sunDir; uniform vec3 sunColour; uniform sampler2D hdr; uniform float hdrMix;
       varying vec3 vDir;
       void main() {
         vec3 d = normalize(vDir);
         vec3 c = d.y > 0.0 ? mix(horizon, top, pow(d.y, 0.55)) : mix(horizon * 0.8, ground, pow(-d.y, 0.35));
+        if (hdrMix > 0.0) {
+          // A photographed highveld sky (Poly Haven CC0), its own sun clamped so ours rules.
+          vec2 uv = vec2(atan(d.z, d.x) * 0.15915494 + 0.5, asin(clamp(d.y, -1.0, 1.0)) * 0.31830989 + 0.5);
+          vec3 photo = d.y > 0.0 ? min(texture2D(hdr, uv).rgb, vec3(3.0)) * 0.55 : mix(horizon * 0.8, ground, pow(-d.y, 0.35));
+          c = mix(c, photo, hdrMix);
+        }
         float s = max(dot(d, sunDir), 0.0);
         c += sunColour * (pow(s, 600.0) * 60.0 + pow(s, 12.0) * 0.5);
         gl_FragColor = vec4(c, 1.0);
@@ -750,6 +763,10 @@ export function createEnvironment(scene: THREE.Scene, renderer: THREE.WebGLRende
   const pmrem = new THREE.PMREMGenerator(renderer);
   let envTarget: THREE.WebGLRenderTarget | null = null;
   let envAge = Infinity;
+  new HDRLoader().load(`${import.meta.env.BASE_URL}assets/hdri/kloofendal_48d_partly_cloudy_puresky_1k.hdr`, (t) => {
+    envMat.uniforms.hdr.value = t;
+    envAge = Infinity; // rebuild the lighting with the photo sky
+  });
 
   const fogColour = new THREE.Color();
   scene.fog = new THREE.Fog(fogColour, 300, 1500);
@@ -833,6 +850,7 @@ export function createEnvironment(scene: THREE.Scene, renderer: THREE.WebGLRende
         eu.horizon.value.set(0x1a1c28).lerp(tmp.set(0xc4d6e6), day).lerp(tmp.set(0xe09a62), dusk * 0.7);
         eu.ground.value.set(0x0a0a0c).lerp(tmp.set(0x4e463c), day);
         eu.sunDir.value.copy(sunDir);
+        eu.hdrMix.value = eu.hdr.value ? day : 0;
         eu.sunColour.value.copy(warm).multiplyScalar(day + dusk * 0.5);
         const next = pmrem.fromScene(envScene, 0, 0.1, 1000);
         envTarget?.dispose();
@@ -847,7 +865,7 @@ export function createEnvironment(scene: THREE.Scene, renderer: THREE.WebGLRende
 
 // ---------- Player vehicles ----------
 
-export type PlayerVehicle = 'boda' | 'saloon' | 'pickup' | 'matatu';
+export type PlayerVehicle = 'bicycle' | 'boda' | 'saloon' | 'pickup' | 'matatu';
 
 export interface VehicleModel {
   root: THREE.Group;
@@ -901,16 +919,19 @@ export function buildPlayerVehicle(id: PlayerVehicle): VehicleModel {
   head.target.position.set(0, 0, 16);
   root.add(head, head.target);
 
-  if (id === 'boda') {
-    const bike = buildMotorbike(0xa8121e);
+  if (id === 'boda' || id === 'bicycle') {
+    const cycle = id === 'bicycle';
+    const bike = cycle ? buildBicycle() : buildMotorbike(0xa8121e);
+    if (cycle) wheelRadius = 0.35;
     tilt.add(bike.frame, bike.front, bike.rearWheel);
     wheels.push(bike.frontWheel, bike.rearWheel);
     steeringWheel = bike.front;
-    const riderPerson = buildPerson({ skin: 0x5a3825, top: 0x2c3442, bottom: 0x1f1f22, helmet: 0xf2b705, vest: true });
+    const riderPerson = buildPerson(cycle ? { skin: 0x5a3825, top: 0xd7263d, bottom: 0x2e3a59 } : { skin: 0x5a3825, top: 0x2c3442, bottom: 0x1f1f22, helmet: 0xf2b705, vest: true });
     riderPerson.pose('ride');
     riderPerson.root.position.set(0, 1.0, -0.28);
     rider.add(riderPerson.root);
     parcel = box(0.5, 0.42, 0.46, parcelMat, bike.rack.x, bike.rack.y + 0.22, bike.rack.z);
+    if (cycle) riderPerson.root.position.set(0, 1.02, -0.2);
     tilt.add(parcel);
     flame.position.set(0.17, 0.45, -1.0);
     head.position.set(0, 1.08, 0.8);
@@ -1026,7 +1047,7 @@ export function buildPlayerVehicle(id: PlayerVehicle): VehicleModel {
       flame.visible = boosting;
       if (boosting) flame.scale.set(1, 1, 0.7 + Math.sin(t * 60) * 0.25 + Math.random() * 0.2);
       if (steeringWheel) {
-        if (id === 'boda') steeringWheel.rotation.y = steer * 0.3;
+        if (id === 'boda' || id === 'bicycle') steeringWheel.rotation.y = steer * 0.3;
         else steeringWheel.rotation.z = steer * 1.4;
       }
     },

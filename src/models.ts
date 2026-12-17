@@ -481,6 +481,89 @@ export function buildMotorbike(colour: number): BikeParts {
   return { frame, front, frontWheel, rearWheel, rack: v3(0, 0.92, -0.82) };
 }
 
+/** Thin spoked bicycle wheel (28 inch), axis along x. */
+function cycleWheel(): THREE.Mesh {
+  const a = new Assembly();
+  const r = 0.35;
+  a.add(new THREE.TorusGeometry(r, 0.022, 8, 36).rotateY(Math.PI / 2), 'rubber');
+  a.add(new THREE.TorusGeometry(r - 0.025, 0.008, 6, 36).rotateY(Math.PI / 2), 'chrome');
+  a.add(new THREE.CylinderGeometry(0.025, 0.025, 0.08, 10).rotateZ(Math.PI / 2), 'chrome');
+  for (let k = 0; k < 24; k++) {
+    const ang = (k / 24) * Math.PI * 2;
+    const side = k % 2 ? 0.03 : -0.03;
+    a.rod(v3(side, 0, 0), v3(0, Math.cos(ang) * (r - 0.03), Math.sin(ang) * (r - 0.03)), 0.0025, 'chrome', 3);
+  }
+  const { geometry, slots } = a.build();
+  const m = new THREE.Mesh(geometry, slots.map((s) => (MAT as Record<string, THREE.Material>)[s]));
+  m.castShadow = true;
+  return m;
+}
+
+/** A black steel roadster bicycle, the workhorse of Kenyan streets, with a delivery rack. Faces +z. */
+export function buildBicycle(colour = 0x161616): BikeParts {
+  const paint = carPaint(colour);
+  const a = new Assembly();
+  const wy = 0.35;
+  const fz = 0.56;
+  const rz = -0.56;
+  const bb = v3(0, 0.3, -0.02); // bottom bracket
+  const seat = v3(0, 0.86, -0.22);
+  const head = v3(0, 0.9, 0.42);
+  // Diamond frame: top tube, down tube, seat tube, stays.
+  a.rod(seat, head, 0.018, 'frame');
+  a.rod(head, bb, 0.02, 'frame');
+  a.rod(seat, bb, 0.018, 'frame');
+  for (const x of [-0.05, 0.05]) {
+    a.rod(bb, v3(x, wy, rz), 0.012, 'frame');
+    a.rod(seat, v3(x, wy, rz), 0.011, 'frame');
+  }
+  // Saddle, seat post, cranks, chain and chainring.
+  a.rod(seat, v3(0, 0.96, -0.24), 0.012, 'chrome');
+  a.add(new THREE.CapsuleGeometry(0.06, 0.16, 4, 10).rotateX(Math.PI / 2), 'seat', compose(0, 0.99, -0.25));
+  a.add(new THREE.CylinderGeometry(0.09, 0.09, 0.01, 20).rotateZ(Math.PI / 2), 'chrome', compose(0.06, 0.3, -0.02));
+  a.rod(v3(0.07, 0.3, -0.02), v3(0.07, 0.15, 0.05), 0.01, 'chrome');
+  a.rod(v3(-0.07, 0.3, -0.02), v3(-0.07, 0.45, -0.09), 0.01, 'chrome');
+  for (const [x, y, z] of [[0.11, 0.15, 0.05], [-0.11, 0.45, -0.09]]) a.box(0.08, 0.02, 0.1, x, y, z, 'trim');
+  a.rod(v3(0.065, 0.39, -0.02), v3(0.065, 0.38, rz), 0.004, 'engine');
+  a.rod(v3(0.065, 0.21, -0.02), v3(0.065, 0.31, rz), 0.004, 'engine');
+  // Rear mudguard and the steel carrier rack.
+  a.add(new THREE.TorusGeometry(0.38, 0.02, 4, 16, Math.PI * 0.6).rotateY(Math.PI / 2), 'paint', compose(0, wy, rz, Math.PI * 0.3));
+  a.box(0.3, 0.02, 0.42, 0, 0.8, -0.6, 'trim');
+  for (const x of [-0.13, 0.13]) a.rod(v3(x, 0.8, -0.78), v3(x * 0.4, wy, rz), 0.008, 'trim');
+  a.box(0.06, 0.04, 0.02, 0, 0.7, -0.83, 'tail');
+  const { geometry, slots } = a.build();
+  const mats = slots.map((s) => (s === 'paint' || s === 'frame' ? paint : (MAT as Record<string, THREE.Material>)[s]));
+  const frame = new THREE.Mesh(geometry, mats);
+  frame.castShadow = true;
+
+  // Fork, handlebar and front lamp, pivoting about the head tube.
+  const front = new THREE.Group();
+  front.position.copy(head);
+  front.rotation.x = 0.3;
+  const f = new Assembly();
+  for (const x of [-0.045, 0.045]) f.rod(v3(x, 0.05, 0), v3(x, -0.6, 0.02), 0.011, 'frame');
+  f.rod(v3(0, 0, 0), v3(0, 0.16, -0.04), 0.014, 'chrome');
+  f.rod(v3(-0.3, 0.17, -0.12), v3(0.3, 0.17, -0.12), 0.011, 'chrome');
+  for (const x of [-1, 1]) f.rod(v3(x * 0.22, 0.17, -0.12), v3(x * 0.31, 0.17, -0.13), 0.017, 'trim');
+  f.add(new THREE.CylinderGeometry(0.04, 0.035, 0.06, 12).rotateX(Math.PI / 2), 'trim', compose(0, 0.02, 0.08));
+  f.add(new THREE.CircleGeometry(0.034, 12), 'head', compose(0, 0.02, 0.111));
+  const built = f.build();
+  const frontMesh = new THREE.Mesh(built.geometry, built.slots.map((s) => (s === 'frame' ? paint : (MAT as Record<string, THREE.Material>)[s])));
+  frontMesh.castShadow = true;
+  front.add(frontMesh);
+  const frontWheel = cycleWheel();
+  frontWheel.position.set(0, -0.62, 0.02);
+  front.add(frontWheel);
+  const rearWheel = cycleWheel();
+  rearWheel.position.set(0, wy, rz);
+  front.updateMatrixWorld(true);
+  const p = new THREE.Vector3();
+  frontWheel.getWorldPosition(p);
+  front.position.y += wy - p.y;
+  front.position.z += fz - p.z;
+  return { frame, front, frontWheel, rearWheel, rack: v3(0, 0.81, -0.6) };
+}
+
 // ---------- People ----------
 
 export interface Look {

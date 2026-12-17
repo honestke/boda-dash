@@ -21,6 +21,13 @@ import {
   STREAK,
   LICENCES,
   FUEL_PRICE,
+  MARKET,
+  RENT,
+  STORY,
+  advanceStory,
+  beatenToIt,
+  eat,
+  energyUsed,
   canSitTest,
   cannotBuy,
   dayOf,
@@ -71,9 +78,10 @@ function drive(job: Job, speed = 0, crashes = 0): { pay: number; stars: number; 
 }
 
 describe('vehicles and money', () => {
-  it('starts with a boda and a little cash', () => {
+  it('starts with a bicycle and a little cash', () => {
     const c = newCareer();
-    expect(c.owned).toEqual(['boda']);
+    expect(c.owned).toEqual(['bicycle']);
+    expect(c.vehicle).toBe('bicycle');
     expect(c.wallet).toBeGreaterThan(0);
     expect(rating(c)).toBe(5);
   });
@@ -119,14 +127,41 @@ describe('offers on the phone', () => {
     expect(cannotTake(offer('delivery'), 'matatu')).not.toBeNull();
   });
 
-  it('tops up offers and drops expired ones', () => {
+  it('sends orders now and then, more at rush hour, and drops expired ones', () => {
     let id = 0;
     const next = () => id++;
-    const rng = makeRng(3);
-    const first = refreshOffers([], rng, world.spots, here, 0, 'boda', next);
-    expect(first.offers.length).toBe(12);
-    const later = refreshOffers(first.offers, rng, world.spots, here, 1000, 'boda', next);
-    expect(later.offers.every((o) => o.expires > 1000)).toBe(true);
+    const count = (time: number, stars: number, trips: number) => {
+      const rng = makeRng(3);
+      let n = 0;
+      for (let i = 0; i < 400; i++) n += refreshOffers([], rng, world.spots, here, time, 'boda', next, stars, trips).added.length;
+      return n;
+    };
+    const lunch = (12.5 / 24 - 0.4) * DAY_LENGTH; // 12:30
+    const night = (1 - 0.4 + 2 / 24) * DAY_LENGTH; // 02:00
+    expect(count(lunch, 5, 50)).toBeGreaterThan(count(night, 5, 50) * 4);
+    expect(count(lunch, 5, 50)).toBeGreaterThan(count(lunch, 5, 0));
+    expect(count(lunch, 5, 50)).toBeGreaterThan(count(lunch, 3, 50));
+    // Never more than two waiting per app.
+    let offers: ReturnType<typeof refreshOffers>['offers'] = [];
+    const rng = makeRng(5);
+    for (let i = 0; i < 300; i++) offers = refreshOffers(offers, rng, world.spots, here, lunch, 'boda', next, 5, 50).offers;
+    expect(offers.filter((o) => o.type === 'delivery').length).toBeLessThanOrEqual(MARKET.maxPerType);
+    const later = refreshOffers(offers, rng, world.spots, here, lunch + 1000, 'boda', next);
+    expect(later.offers.every((o) => o.expires > lunch + 1000)).toBe(true);
+  });
+
+  it('sometimes loses an order to a faster rider, more often with a poor rating', () => {
+    const o = makeOffer(makeRng(1), world.spots, 'delivery', here, 1, 0, 'boda');
+    const lost = (stars: number) => {
+      const rng = makeRng(9);
+      let n = 0;
+      for (let i = 0; i < 1000; i++) if (beatenToIt(o, stars, rng)) n++;
+      return n;
+    };
+    expect(lost(5)).toBeGreaterThan(50);
+    expect(lost(3)).toBeGreaterThan(lost(5));
+    const route = makeOffer(makeRng(1), world.spots, 'route', here, 2, 0, 'matatu');
+    expect(beatenToIt(route, 1, makeRng(1))).toBe(false);
   });
 });
 
@@ -193,16 +228,47 @@ describe('near-miss streak', () => {
   });
 });
 
+/** A rider a few chapters in: class A and a boda on loan. */
+function onBoda() {
+  return { ...newCareer(), licences: ['A'] as ('A' | 'B')[], owned: ['bicycle', 'boda'] as ('bicycle' | 'boda')[], vehicle: 'boda' as const, loans: [loanFor('boda')] };
+}
+
 describe('realistic economy', () => {
-  it('starts on a financed boda with a class A licence', () => {
+  it('starts on a bicycle with no licence and no loan; a boda needs class A and a deposit', () => {
     const c = newCareer();
-    expect(c.licences).toEqual(['A']);
-    expect(c.loans).toHaveLength(1);
-    expect(c.loans[0].vehicle).toBe('boda');
-    // About KSh 350-450 a day, like real boda financing.
-    expect(c.loans[0].daily).toBeGreaterThan(300);
-    expect(c.loans[0].daily).toBeLessThan(500);
-    expect(c.fuel.boda).toBeGreaterThan(0);
+    expect(c.licences).toEqual([]);
+    expect(c.loans).toHaveLength(0);
+    expect(cannotBuy({ ...c, wallet: 1e6 }, 'boda', 'loan')).toMatch(/class A/);
+    const licensed = { ...c, licences: ['A' as const] };
+    expect(cannotBuy(licensed, 'boda', 'loan')).toMatch(/Deposit/);
+    const b = buyVehicle({ ...licensed, wallet: 20_000 }, 'boda', 0, 'loan')!;
+    expect(b.owned).toEqual(['bicycle', 'boda']);
+    // About KSh 300-450 a day, like real boda financing.
+    expect(b.loans[0].daily).toBeGreaterThan(250);
+    expect(b.loans[0].daily).toBeLessThan(450);
+    expect(cannotBuy(c, 'bicycle', 'loan')).toBe('Owned');
+  });
+
+  it('tires the rider: pedalling drains energy, food and sleep bring it back', () => {
+    expect(energyUsed('bicycle', 1, false, 60)).toBeGreaterThan(energyUsed('boda', 1, false, 60) * 3);
+    const tired = { ...newCareer(), energy: 20 };
+    const fed = eat(tired, 'chapati', 0)!;
+    expect(fed.energy).toBe(80);
+    expect(fed.wallet).toBe(tired.wallet - 130);
+    expect(eat({ ...tired, wallet: 10 }, 'ugali', 0)).toBeNull();
+    const slept = settleDays(tired, (1 - 0.4) * DAY_LENGTH + 1).career;
+    expect(slept.energy).toBe(100);
+  });
+
+  it('tells a life story, chapter by chapter', () => {
+    let c = newCareer();
+    expect(advanceStory(c).finished).toHaveLength(0);
+    c = { ...c, trips: 5 };
+    let res = advanceStory(c);
+    expect(res.finished.map((x) => x.title)).toEqual([STORY[0].title]);
+    expect(res.career.story).toBe(1);
+    res = advanceStory({ ...res.career, licences: ['A'], owned: ['bicycle', 'boda'] });
+    expect(res.career.story).toBe(3);
   });
 
   it('prices vehicles like the Nairobi market', () => {
@@ -214,7 +280,7 @@ describe('realistic economy', () => {
   });
 
   it('needs the right licence before buying, and a deposit for a loan', () => {
-    const c = { ...newCareer(), wallet: 10_000_000 };
+    const c = { ...onBoda(), wallet: 10_000_000 };
     expect(cannotBuy(c, 'saloon', 'cash')).toMatch(/class B/);
     const licensed = { ...c, licences: [...c.licences, 'B' as const] };
     expect(cannotBuy(licensed, 'saloon', 'cash')).toBeNull();
@@ -227,7 +293,8 @@ describe('realistic economy', () => {
   });
 
   it('builds licences in order, and needs ride experience for a PSV licence', () => {
-    const c = { ...newCareer(), wallet: 100_000 };
+    expect(canSitTest({ ...newCareer(), wallet: 100_000 }, 'B')).toMatch(/class A/);
+    const c = { ...onBoda(), wallet: 100_000 };
     expect(canSitTest(c, 'B')).toBeNull();
     expect(canSitTest(c, 'C1')).toMatch(/class B/);
     const b = { ...c, licences: ['A', 'B'] as ('A' | 'B')[] };
@@ -238,18 +305,18 @@ describe('realistic economy', () => {
   });
 
   it('takes running costs and repayments at midnight', () => {
-    const c = { ...newCareer(), wallet: 5_000 };
+    const c = { ...onBoda(), wallet: 5_000 };
     const midnight = (1 - 0.4) * DAY_LENGTH + 1;
     expect(dayOf(midnight)).toBe(1);
     const res = settleDays(c, midnight);
-    expect(res.career.wallet).toBe(5_000 - VEHICLES.boda.dailyCost - c.loans[0].daily);
+    expect(res.career.wallet).toBe(5_000 - RENT.daily - VEHICLES.bicycle.dailyCost - VEHICLES.boda.dailyCost - c.loans[0].daily);
     expect(res.career.loans[0].balance).toBe(c.loans[0].balance - c.loans[0].daily);
     // Settling again the same day charges nothing.
     expect(settleDays(res.career, midnight + 10).career.wallet).toBe(res.career.wallet);
   });
 
   it('builds arrears on a missed payment and repossesses a financed car', () => {
-    let c = { ...newCareer(), wallet: 0, owned: ['boda', 'saloon'] as ('boda' | 'saloon')[], vehicle: 'saloon' as const, loans: [loanFor('saloon')] };
+    let c = { ...newCareer(), wallet: 0, owned: ['bicycle', 'saloon'] as ('bicycle' | 'saloon')[], vehicle: 'saloon' as const, loans: [loanFor('saloon')] };
     let t = 0;
     for (let d = 1; d <= 3; d++) {
       t = (d - 0.4) * DAY_LENGTH + 1;
@@ -258,16 +325,16 @@ describe('realistic economy', () => {
       if (d < 3) expect(c.loans[0].missed).toBe(d);
       else expect(res.events.some((e) => e.type === 'repossessed')).toBe(true);
     }
-    expect(c.owned).toEqual(['boda']);
-    expect(c.vehicle).toBe('boda');
+    expect(c.owned).toEqual(['bicycle']);
+    expect(c.vehicle).toBe('bicycle');
   });
 
   it('clears a loan in one payment', () => {
-    const c = { ...newCareer(), wallet: 1_000_000 };
+    const c = { ...onBoda(), wallet: 1_000_000 };
     const paid = payOffLoan(c, 'boda', 0)!;
     expect(paid.loans).toHaveLength(0);
     expect(paid.wallet).toBe(1_000_000 - c.loans[0].balance);
-    expect(payOffLoan(newCareer(), 'boda', 0)).toBeNull();
+    expect(payOffLoan(onBoda(), 'boda', 0)).toBeNull();
   });
 
   it('burns fuel by distance, more under hard throttle', () => {

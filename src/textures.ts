@@ -758,3 +758,28 @@ export function bark(seed = 31): THREE.CanvasTexture {
   });
   return texture(c, true);
 }
+
+// ---------- Photo-scanned textures ----------
+
+/**
+ * Swap a procedural set for photo-scanned CC0 maps from Poly Haven (public/assets/tex).
+ * The procedural maps show until the photos have loaded, so the game never waits.
+ * `scale` multiplies the set's repeat: the procedural tile size over the photo's real size.
+ */
+export function photo(s: PBRSet, id: string, scale: number): PBRSet {
+  const base = `${import.meta.env.BASE_URL}assets/tex/${id}_`;
+  const swap = (t: THREE.Texture, file: string) => {
+    const img = new Image();
+    img.decoding = 'async';
+    img.onload = () => {
+      t.image = img;
+      t.repeat.multiplyScalar(scale);
+      t.needsUpdate = true;
+    };
+    img.src = base + file;
+  };
+  swap(s.map, 'diff.jpg');
+  swap(s.normalMap, 'nor_gl.jpg');
+  swap(s.roughnessMap, 'rough.jpg');
+  return s;
+}

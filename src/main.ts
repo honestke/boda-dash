@@ -45,7 +45,13 @@ import {
   FUEL_PRICE,
   JERRYCAN,
   LICENCES,
+  STORY,
+  TIRED,
   addMoney,
+  advanceStory,
+  beatenToIt,
+  eat,
+  energyUsed,
   afterCommission,
   buyVehicle,
   canSitTest,
@@ -94,8 +100,8 @@ interface Save {
   pos: Bike | null;
 }
 
-// v2: realistic economy (loans, licences, fuel). Older saves start a fresh career.
-const SAVE_KEY = 'boda-dash:nairobi:v2';
+// v3: life story from a bicycle (energy, rent, scarce orders). Older saves start a fresh career.
+const SAVE_KEY = 'boda-dash:nairobi:v3';
 const touchDevice = window.matchMedia('(pointer: coarse)').matches;
 const DEFAULT_SETTINGS: Settings = { camera: 'chase', quality: touchDevice ? 'low' : 'high', showFps: false, sound: true };
 
@@ -219,6 +225,8 @@ const hud = {
   street: $('street'),
   nitro: $('nitro-fill'),
   fuel: $('hud-fuel'),
+  fuelIcon: $('fuel-icon'),
+  nitroLabel: $('nitro-label'),
   fuelFill: $('fuel-fill'),
   fuelText: $('fuel-text'),
   phoneDot: $('phone-dot'),
@@ -294,8 +302,8 @@ const TRAFFIC = high ? 55 : 30;
 const WALKERS = high ? 120 : 50;
 
 const KIND_COLOUR: Record<string, number> = { standard: 0x37d67a, express: 0xff3d6e, fragile: 0x3db8ff, ride: 0xffd23f, route: 0xb48cff };
-const EYES: Record<VehicleId, [number, number, number]> = { boda: [0, 1.72, 0.12], saloon: [-0.4, 1.17, 0.15], pickup: [-0.4, 1.42, 0.35], matatu: [-0.4, 1.68, 1.4] };
-const CHASE: Record<VehicleId, [number, number]> = { boda: [5.2, 2.2], saloon: [7, 2.6], pickup: [8, 3], matatu: [9.5, 3.6] };
+const EYES: Record<VehicleId, [number, number, number]> = { bicycle: [0, 1.78, 0.02], boda: [0, 1.72, 0.12], saloon: [-0.4, 1.17, 0.15], pickup: [-0.4, 1.42, 0.35], matatu: [-0.4, 1.68, 1.4] };
+const CHASE: Record<VehicleId, [number, number]> = { bicycle: [4.6, 2.1], boda: [5.2, 2.2], saloon: [7, 2.6], pickup: [8, 3], matatu: [9.5, 3.6] };
 
 function setVehicle(id: VehicleId): void {
   if (vehicle) scene.remove(vehicle.root);
@@ -568,6 +576,11 @@ const phone = new Phone(
     accept(offer) {
       const why = test ? 'Finish your driving test first' : job ? 'Finish your current job first' : cannotTake(offer, career.vehicle);
       if (why) return toast(why, 'bad');
+      if (beatenToIt(offer, rating(career), rng)) {
+        offers = offers.filter((o) => o.id !== offer.id);
+        sound.fail();
+        return toast('Too slow! Another rider took that order.', 'bad');
+      }
       job = startJob(offer);
       offers = offers.filter((o) => o.id !== offer.id);
       sound.click();
@@ -593,7 +606,7 @@ const phone = new Phone(
       sound.cash();
       setVehicle(id);
       toast(how === 'loan' ? `Financed: ${VEHICLES[id].name}. Repayments start at midnight.` : `You bought a ${VEHICLES[id].name}!`, 'good');
-      if (career.fuel[id] < 1) notice('Empty tank', ' Dealers hand over vehicles on reserve. Find a petrol station (⛽) before you run dry.');
+      if (VEHICLES[id].tank > 0 && career.fuel[id] < 1) notice('Empty tank', ' Dealers hand over vehicles on reserve. Find a petrol station (⛽) before you run dry.');
       persist();
     },
     payOffLoan(id) {
@@ -622,7 +635,16 @@ const phone = new Phone(
       endTest();
       toast('Test abandoned. The fee is not refunded.', 'bad');
     },
+    eat(food) {
+      const next = eat(career, food, gameTime);
+      if (!next) return toast(career.energy >= 100 ? 'You are full' : 'Not enough money', 'bad');
+      career = next;
+      sound.cash();
+      toast(`Nguvu ${Math.round(career.energy)}%`, 'good');
+      persist();
+    },
     refuel(litres) {
+      if (VEHICLES[career.vehicle].tank === 0) return toast('A bicycle runs on chai, not petrol', 'bad');
       const at = stationHere();
       if (!at) return toast('Stop at a petrol station first', 'bad');
       const v = VEHICLES[career.vehicle];
@@ -639,6 +661,7 @@ const phone = new Phone(
     },
     callJerrycan() {
       const v = VEHICLES[career.vehicle];
+      if (v.tank === 0) return toast('A bicycle runs on chai, not petrol', 'bad');
       const cost = Math.round(JERRYCAN.fee + JERRYCAN.litres * FUEL_PRICE[v.fuel]);
       if (career.wallet < cost) return toast('Not enough money', 'bad');
       const l = Math.min(JERRYCAN.litres, v.tank - career.fuel[career.vehicle]);
@@ -740,7 +763,8 @@ function play(): void {
   last = performance.now();
   if (!offers.length) refreshJobs();
   if (career.trips === 0 && !job) {
-    notice('Welcome to Nairobi!', ` Your boda is on a loan: KSh ${career.loans[0]?.daily ?? 0} a day, taken at midnight. Fuel costs money too. Open your phone (📱 or Tab) and take a parcel in the Haraka app.`);
+    const ch = STORY[career.story];
+    notice(`SMS from ${ch.from}`, ` ${ch.text} Goal: ${ch.goal}. Open your phone (📱 or Tab): orders come to Haraka, and fast hands get them.`);
   }
 }
 
@@ -761,7 +785,7 @@ function togglePause(): void {
 
 function refreshJobs(): void {
   const before = new Set(offers.map((o) => o.id));
-  const res = refreshOffers(offers, rng, world.spots, player, gameTime, career.vehicle, () => offerId++);
+  const res = refreshOffers(offers, rng, world.spots, player, gameTime, career.vehicle, () => offerId++, rating(career), career.trips);
   offers = res.offers;
   if (job || mode !== 'playing') return;
   const mine = res.added.filter((o) => !before.has(o.id) && !cannotTake(o, career.vehicle));
@@ -793,10 +817,17 @@ function stationHere(): Station | null {
   return stations.find((s) => distance(s, player) < 14) ?? null;
 }
 
+let tiredWarned = false;
 function burnFuel(metres: number, throttle: number, boost: boolean, dt: number): void {
   if (test) return; // the school car is fuelled by the school
   const id = career.vehicle;
   const spec = VEHICLES[id];
+  career.energy = Math.max(0, career.energy - energyUsed(id, throttle, boost, dt));
+  if (career.energy < 25 && !tiredWarned) {
+    tiredWarned = true;
+    toast(career.energy < TIRED ? 'Exhausted! Eat something (Chakula app)' : 'You are getting tired: eat something soon', 'bad');
+  } else if (career.energy > 30) tiredWarned = false;
+  if (spec.tank === 0) return;
   const left = Math.max(0, career.fuel[id] - fuelUsed(id, metres, throttle, boost, dt));
   career.fuel = { ...career.fuel, [id]: left };
   if (left <= 0 && !fuelWarned) {
@@ -809,7 +840,20 @@ function burnFuel(metres: number, throttle: number, boost: boolean, dt: number):
   }
 }
 
+function handleStory(): void {
+  const res = advanceStory(career);
+  if (res.career === career) return;
+  career = res.career;
+  sound.cash();
+  const next = STORY[career.story];
+  const done = res.finished[res.finished.length - 1];
+  if (next) notice(`✓ ${done.title} · SMS from ${next.from}`, ` ${next.text} Next goal: ${next.goal}.`);
+  else notice('✓ Mwenye fleet', ' You made it: from a bicycle to your own fleet, all paid for. Keep driving, keep earning.');
+  persist();
+}
+
 function handleDays(): void {
+  handleStory();
   const res = settleDays(career, gameTime);
   if (res.career === career || !res.events.length) {
     career = res.career;
@@ -826,7 +870,8 @@ function handleDays(): void {
       notice('Repossessed', ` ${e.vehicle} taken back by the lender after 3 missed payments.`);
     }
   }
-  if (paid) toast(`Midnight: KSh ${paid.toLocaleString()} for loans and running costs`);
+  if (paid) toast(`Midnight: KSh ${paid.toLocaleString()} for rent, loans and running costs`);
+  if (career.wallet < 0) notice('Deni (debt)', ` You owe KSh ${Math.round(-career.wallet).toLocaleString()}. The landlord is asking for rent. Work the lunch and evening rush, when the apps are busiest.`);
   if (career.vehicle !== had && !test) setVehicle(career.vehicle);
   persist();
 }
@@ -916,9 +961,20 @@ function updateHud(dt: number): void {
   hud.nitro.style.width = `${nitro * 100}%`;
   const tank = VEHICLES[career.vehicle].tank;
   const litres = career.fuel[career.vehicle];
-  hud.fuelFill.style.width = `${test ? 100 : (litres / tank) * 100}%`;
-  hud.fuel.classList.toggle('low', !test && litres < tank * 0.15);
-  hud.fuelText.textContent = test ? 'School car' : `${litres.toFixed(1)} L`;
+  if (!test && tank === 0) {
+    // Bicycle: show the rider's energy instead of fuel.
+    hud.fuelIcon.textContent = '💪';
+    hud.nitroLabel.textContent = 'SPRINT';
+    hud.fuelFill.style.width = `${career.energy}%`;
+    hud.fuel.classList.toggle('low', career.energy < 25);
+    hud.fuelText.textContent = `${Math.round(career.energy)}%`;
+  } else {
+    hud.fuelIcon.textContent = '⛽';
+    hud.nitroLabel.textContent = 'NITRO';
+    hud.fuelFill.style.width = `${test ? 100 : (litres / tank) * 100}%`;
+    hud.fuel.classList.toggle('low', !test && litres < tank * 0.15);
+    hud.fuelText.textContent = test ? 'School car' : `${litres.toFixed(1)} L`;
+  }
   if (test) {
     const p = test.points[test.index];
     hud.job.hidden = false;
@@ -1071,9 +1127,14 @@ function frame(now: number): void {
 
   if (mode === 'playing') {
     const input = readControls();
-    const tankEmpty = !test && career.fuel[career.vehicle] <= 0;
+    const tankEmpty = !test && VEHICLES[career.vehicle].tank > 0 && career.fuel[career.vehicle] <= 0;
     if (tankEmpty && input.throttle > 0) {
       input.throttle = 0;
+      input.boost = false;
+    }
+    if (!test && career.energy < TIRED) {
+      // Exhausted: you can barely pedal (or keep your eyes open).
+      input.throttle = Math.min(input.throttle, VEHICLES[career.vehicle].pedal ? 0.25 : 0.5);
       input.boost = false;
     }
     steer = input.steer;
@@ -1157,11 +1218,12 @@ function frame(now: number): void {
 
   // Player vehicle pose.
   if (vehicle) {
-    const leanMax = driving === 'boda' ? 0.5 : 0.04;
+    const twoWheels = driving === 'boda' || driving === 'bicycle';
+    const leanMax = twoWheels ? 0.5 : 0.04;
     lean += (steer * Math.min(1, Math.abs(player.speed) / stats.maxSpeed) * leanMax - lean) * Math.min(1, dt * 8);
     vehicle.root.position.set(player.x, 0, player.z);
     vehicle.root.rotation.set(0, player.heading, 0);
-    vehicle.tilt.rotation.z = driving === 'boda' ? -lean : lean;
+    vehicle.tilt.rotation.z = twoWheels ? -lean : lean;
     vehicle.spin(player.speed * dt);
   }
 
