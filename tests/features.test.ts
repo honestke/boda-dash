@@ -9,6 +9,7 @@ import {
   RULES,
   type Bike,
   type Car,
+  type Game,
   bikeStats,
   buyUpgrade,
   collideCars,
@@ -168,7 +169,7 @@ describe('combos and job kinds', () => {
   });
 
   it('damages and then breaks a fragile parcel', () => {
-    let g = { ...base, phase: 'dropoff' as const, kind: 'fragile' as const, damage: 0, timeLeft: 100 };
+    let g: Game = { ...base, phase: 'dropoff', kind: 'fragile', damage: 0, timeLeft: 100 };
     let r = stepGame(g, far, 0.01, rng, city, { crashed: true });
     expect(r.events).toContain('damaged');
     expect(r.game.damage).toBe(1);
