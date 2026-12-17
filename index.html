@@ -3,21 +3,42 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
-    <meta name="description" content="Boda Dash: race a motorbike taxi through the city and deliver parcels before time runs out." />
+    <meta name="theme-color" content="#1f1a17" />
+    <meta name="description" content="Boda Dash: weave through city traffic on a motorbike taxi, chain near misses and deliver parcels before the clock runs out." />
     <title>Boda Dash</title>
   </head>
   <body>
     <canvas id="game"></canvas>
+    <div id="speed-lines"></div>
+    <div id="flash"></div>
 
     <div id="hud" hidden>
       <div class="hud-top">
-        <div class="stat"><span class="label">Score</span><span id="score">0</span></div>
+        <div class="stat"><span class="label">Cash</span><span><small>KSh</small> <span id="score">0</span></span></div>
         <div class="stat"><span class="label">Time</span><span id="time">0</span></div>
-        <div class="stat"><span class="label">Delivered</span><span id="delivered">0</span></div>
+        <div class="stat"><span class="label">Drops</span><span id="delivered">0</span></div>
       </div>
-      <div class="task-pill"><span id="task" data-phase="pickup">Collect the parcel</span> · <span id="dist">0 m</span></div>
-      <div id="speed" class="speed">0 km/h</div>
+
+      <div class="job">
+        <span id="job-kind" class="badge">Parcel</span>
+        <span id="task">Collect the parcel</span>
+        <span id="dist" class="dist">0 m</span>
+        <span id="pips" class="pips" hidden><i></i><i></i><i></i></span>
+      </div>
+
+      <div id="combo" class="combo"><span class="combo-label">Near miss</span><span id="combo-count">x1</span><div class="combo-bar"><div id="combo-fill"></div></div></div>
       <div id="toast" class="toast"></div>
+
+      <canvas id="minimap" width="340" height="340"></canvas>
+
+      <div class="gauges">
+        <div id="speed" class="speed">0<small>km/h</small></div>
+        <div class="nitro"><span>NITRO</span><div class="nitro-bar"><div id="nitro-fill"></div></div></div>
+      </div>
+
+      <button id="mute" class="icon-btn" aria-label="Sound on or off">🔊</button>
+      <button id="pause-btn" class="icon-btn pause-btn" aria-label="Pause">❚❚</button>
+
       <div class="touch">
         <div class="touch-group">
           <button data-touch="left" aria-label="Steer left">◀</button>
@@ -25,32 +46,73 @@
         </div>
         <div class="touch-group">
           <button data-touch="brake" aria-label="Brake">■</button>
+          <button data-touch="boost" class="boost" aria-label="Nitro">N₂O</button>
           <button data-touch="gas" class="gas" aria-label="Accelerate">▲</button>
         </div>
       </div>
     </div>
 
-    <section id="start-screen" class="screen">
+    <section id="start-screen" class="screen title-screen">
       <div class="card">
-        <h1>Boda Dash</h1>
-        <p class="tagline">Collect parcels. Beat the clock. Don't hit the walls.</p>
-        <ul class="howto">
-          <li><b>W / ↑</b> accelerate · <b>S / ↓</b> brake · <b>A D / ← →</b> steer</li>
-          <li>Ride to the <span class="dot yellow"></span> yellow ring to collect, then the <span class="dot green"></span> green ring to deliver.</li>
-          <li>Faster deliveries earn more points and more time.</li>
-        </ul>
-        <button class="primary" data-start>Start riding</button>
-        <p id="start-best" class="best"></p>
+        <p class="kicker">City courier</p>
+        <h1>Boda<span>Dash</span></h1>
+        <p class="tagline">Weave through traffic. Chain near misses. Deliver before the clock runs out.</p>
+        <div class="wallet">Wallet: <b>KSh <span class="wallet-amount">0</span></b></div>
+        <div class="buttons">
+          <button class="primary" data-start>Start shift</button>
+          <button class="secondary" data-garage>Garage</button>
+        </div>
+        <details class="howto">
+          <summary>How to play</summary>
+          <ul>
+            <li><b>W / ↑</b> gas · <b>S / ↓</b> brake · <b>A D / ← →</b> steer</li>
+            <li><b>Shift</b> nitro · <b>H</b> horn · <b>M</b> sound · <b>P</b> pause</li>
+            <li>Ride to the <span class="dot yellow"></span> yellow beam to collect, then the coloured beam to deliver.</li>
+            <li><b>Express</b> jobs pay double with less time. <b>Fragile</b> parcels lose value every time you crash.</li>
+            <li>Pass cars closely at speed for <b>near-miss combos</b>: extra cash and nitro.</li>
+            <li>Spend your earnings in the <b>garage</b> on a faster bike.</li>
+          </ul>
+        </details>
+        <p class="best start-best"></p>
+      </div>
+    </section>
+
+    <section id="garage-screen" class="screen" hidden>
+      <div class="card wide">
+        <h2>Garage</h2>
+        <div class="wallet">Wallet: <b>KSh <span class="wallet-amount">0</span></b></div>
+        <div id="upgrades" class="upgrades"></div>
+        <div class="buttons">
+          <button class="primary" data-start>Start shift</button>
+          <button class="secondary" data-back>Back</button>
+        </div>
+      </div>
+    </section>
+
+    <section id="pause-screen" class="screen" hidden>
+      <div class="card">
+        <h2>Paused</h2>
+        <div class="buttons">
+          <button class="primary" data-resume>Resume</button>
+          <button class="secondary" data-quit>End shift</button>
+        </div>
       </div>
     </section>
 
     <section id="over-screen" class="screen" hidden>
       <div class="card">
-        <h2>Time's up</h2>
-        <p class="big" id="final-score">0</p>
-        <p id="final-detail"></p>
+        <p class="kicker">Shift over</p>
+        <p class="big">KSh <span id="final-score">0</span></p>
+        <div class="summary">
+          <div><b id="final-drops">0</b><span>deliveries</span></div>
+          <div><b id="final-combo">0</b><span>best combo</span></div>
+          <div><b id="final-wallet">0</b><span>wallet (KSh)</span></div>
+        </div>
         <p id="best-line" class="best"></p>
-        <button class="primary" data-start>Ride again</button>
+        <div class="buttons">
+          <button class="primary" data-start>Ride again</button>
+          <button class="secondary" data-garage>Garage</button>
+        </div>
       </div>
     </section>
 
