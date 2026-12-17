@@ -147,6 +147,14 @@ export class Sound {
     this.tone(220, t + 0.22, 0.4, 'sawtooth', 0.15, 110);
   }
 
+  /** Phone notification. */
+  ping(): void {
+    if (!this.ctx) return;
+    const t = this.ctx.currentTime;
+    this.tone(1175, t, 0.09, 'sine', 0.18);
+    this.tone(1568, t + 0.1, 0.14, 'sine', 0.18);
+  }
+
   click(): void {
     if (!this.ctx) return;
     this.tone(880, this.ctx.currentTime, 0.06, 'square', 0.08);

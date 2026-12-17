@@ -1,112 +1,177 @@
-import type { Car, City, Vec2 } from './logic';
+import type { Vec2 } from './logic';
+import type { Car, World } from './world';
 
-/** Round GPS-style map that turns with the bike. */
+/** A pre-drawn picture of the whole map, shared by the HUD minimap and the phone's map app. */
+export class MapImage {
+  readonly canvas: HTMLCanvasElement;
+  readonly scale = 0.7; // pixels per metre
+  readonly pad = 40;
+
+  constructor(readonly world: World) {
+    const { minX, minZ, maxX, maxZ } = world.bounds;
+    const c = document.createElement('canvas');
+    c.width = Math.ceil((maxX - minX) * this.scale + this.pad * 2);
+    c.height = Math.ceil((maxZ - minZ) * this.scale + this.pad * 2);
+    const g = c.getContext('2d')!;
+    g.fillStyle = '#d8cdb8';
+    g.fillRect(0, 0, c.width, c.height);
+    g.save();
+    g.translate(this.pad, this.pad);
+    g.scale(this.scale, this.scale);
+    g.translate(-minX, -minZ);
+
+    g.fillStyle = '#a9c98f';
+    for (const park of world.parks) {
+      g.beginPath();
+      park.forEach((p, i) => (i ? g.lineTo(p.x, p.z) : g.moveTo(p.x, p.z)));
+      g.fill();
+    }
+    g.lineCap = 'round';
+    g.lineJoin = 'round';
+    const drawRoads = (colour: string, extra: number, filter: (major: boolean) => boolean) => {
+      g.strokeStyle = colour;
+      for (const e of world.edges) {
+        if (!filter(e.major)) continue;
+        g.lineWidth = e.width + extra;
+        g.beginPath();
+        e.pts.forEach((p, i) => (i ? g.lineTo(p.x, p.z) : g.moveTo(p.x, p.z)));
+        g.stroke();
+      }
+    };
+    drawRoads('#ffffff', 6, () => true);
+    drawRoads('#f6d77b', 2, (m) => m);
+    g.fillStyle = '#b4a993';
+    g.strokeStyle = '#9a8f78';
+    g.lineWidth = 1;
+    for (const b of world.buildings) {
+      g.beginPath();
+      b.pts.forEach((p, i) => (i ? g.lineTo(p.x, p.z) : g.moveTo(p.x, p.z)));
+      g.closePath();
+      g.fill();
+      g.stroke();
+    }
+    g.restore();
+    this.canvas = c;
+  }
+
+  toImage(p: Vec2): { x: number; y: number } {
+    return {
+      x: (p.x - this.world.bounds.minX) * this.scale + this.pad,
+      y: (p.z - this.world.bounds.minZ) * this.scale + this.pad,
+    };
+  }
+}
+
+function dot(g: CanvasRenderingContext2D, x: number, y: number, r: number, fill: string): void {
+  g.fillStyle = fill;
+  g.strokeStyle = '#1f1a17';
+  g.lineWidth = 2;
+  g.beginPath();
+  g.arc(x, y, r, 0, Math.PI * 2);
+  g.fill();
+  g.stroke();
+}
+
+function arrow(g: CanvasRenderingContext2D, x: number, y: number, angle: number, size: number): void {
+  g.save();
+  g.translate(x, y);
+  g.rotate(angle);
+  g.fillStyle = '#ffd23f';
+  g.strokeStyle = '#1f1a17';
+  g.lineWidth = 2;
+  g.beginPath();
+  g.moveTo(0, -size);
+  g.lineTo(size * 0.7, size * 0.8);
+  g.lineTo(0, size * 0.35);
+  g.lineTo(-size * 0.7, size * 0.8);
+  g.closePath();
+  g.fill();
+  g.stroke();
+  g.restore();
+}
+
+/** Round GPS-style map that turns with the player. */
 export class Minimap {
   private ctx: CanvasRenderingContext2D;
-  private base: HTMLCanvasElement | null = null;
-  private city: City | null = null;
-  private readonly scale = 1.5; // map pixels per world unit in the base image
-  private readonly zoom = 0.55; // how much of the base image is shown
+  map: MapImage | null = null;
+  metresAcross = 260;
 
   constructor(private canvas: HTMLCanvasElement) {
     this.ctx = canvas.getContext('2d')!;
   }
 
-  setCity(city: City): void {
-    this.city = city;
-    const pad = city.config.roadWidth;
-    const px = Math.ceil((city.size + pad * 2) * this.scale);
-    const c = document.createElement('canvas');
-    c.width = c.height = px;
-    const g = c.getContext('2d')!;
-    g.fillStyle = '#c9a67a';
-    g.fillRect(0, 0, px, px);
-    g.save();
-    g.scale(this.scale, this.scale);
-    g.translate(pad, pad);
-    g.fillStyle = '#4a4e55';
-    g.fillRect(-pad / 2, -pad / 2, city.size + pad, city.size + pad);
-    g.fillStyle = '#a79f92';
-    for (const b of city.blocks) g.fillRect(b.x - b.w / 2, b.z - b.d / 2, b.w, b.d);
-    g.fillStyle = '#e7ddcc';
-    for (const b of city.buildings) g.fillRect(b.x - b.w / 2, b.z - b.d / 2, b.w, b.d);
-    g.restore();
-    this.base = c;
-  }
-
-  draw(bike: Vec2 & { heading: number }, target: Vec2 | null, targetColour: string, cars: Car[]): void {
-    const { ctx, canvas, city, base } = this;
-    if (!city || !base) return;
+  draw(player: Vec2 & { heading: number }, target: Vec2 | null, targetColour: string, cars: Car[]): void {
+    const { ctx, canvas, map } = this;
+    if (!map) return;
     const w = canvas.width;
     const r = w / 2;
-    const pad = city.config.roadWidth;
-    const k = this.scale * this.zoom * (w / 170);
-    const toMap = (p: Vec2) => ({ x: (p.x + pad) * this.scale, y: (p.z + pad) * this.scale });
+    const k = w / this.metresAcross; // screen pixels per metre
+    const u = k / map.scale; // screen pixels per map-image pixel
+    const ch = Math.cos(player.heading);
+    const sh = Math.sin(player.heading);
 
     ctx.clearRect(0, 0, w, w);
     ctx.save();
     ctx.beginPath();
     ctx.arc(r, r, r - 2, 0, Math.PI * 2);
     ctx.clip();
-
-    // Turn the world so the bike always points up, with its left on the left.
-    // Screen offset from the centre = -(left component, forward component) * k.
-    const ch = Math.cos(bike.heading);
-    const sh = Math.sin(bike.heading);
-    const u = k / this.scale;
+    // Turn the map so the player always points up, with their left on the left.
     const a = -ch * u;
-    const bb = -sh * u;
+    const b = -sh * u;
     const c = sh * u;
     const d = -ch * u;
-    const m = toMap(bike);
-    ctx.setTransform(a, bb, c, d, r - (a * m.x + c * m.y), r - (bb * m.x + d * m.y));
-    ctx.drawImage(base, 0, 0);
-
-    ctx.fillStyle = '#ffffff';
-    for (const c of cars) {
-      const p = toMap(c);
-      ctx.fillRect(p.x - 2.5, p.y - 2.5, 5, 5);
+    const m = map.toImage(player);
+    ctx.setTransform(a, b, c, d, r - (a * m.x + c * m.y), r - (b * m.x + d * m.y));
+    ctx.drawImage(map.canvas, 0, 0);
+    ctx.fillStyle = '#3b3b3b';
+    for (const car of cars) {
+      const p = map.toImage(car);
+      ctx.fillRect(p.x - 1.6, p.y - 1.6, 3.2, 3.2);
     }
     ctx.restore();
 
-    // Target, pinned to the edge when it is off the map.
     if (target) {
-      const dx = target.x - bike.x;
-      const dz = target.z - bike.z;
-      const ch = Math.cos(bike.heading);
-      const sh = Math.sin(bike.heading);
+      const dx = target.x - player.x;
+      const dz = target.z - player.z;
       const left = dx * ch - dz * sh;
       const fwd = dx * sh + dz * ch;
-      const dist = Math.hypot(dx, dz);
+      const dist = Math.hypot(dx, dz) || 1;
       const reach = Math.min(dist * k, r - 12);
-      const tx = r - (left / (dist || 1)) * reach;
-      const ty = r - (fwd / (dist || 1)) * reach;
-      ctx.fillStyle = targetColour;
-      ctx.strokeStyle = '#1f1a17';
-      ctx.lineWidth = 2;
-      ctx.beginPath();
-      ctx.arc(tx, ty, 7, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.stroke();
+      dot(ctx, r - (left / dist) * reach, r - (fwd / dist) * reach, 7, targetColour);
     }
+    arrow(ctx, r, r, 0, 9);
 
-    // The bike: an arrow in the middle.
-    ctx.fillStyle = '#ffd23f';
-    ctx.strokeStyle = '#1f1a17';
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.moveTo(r, r - 9);
-    ctx.lineTo(r + 6, r + 7);
-    ctx.lineTo(r, r + 3);
-    ctx.lineTo(r - 6, r + 7);
-    ctx.closePath();
-    ctx.fill();
-    ctx.stroke();
-
-    ctx.strokeStyle = 'rgba(255,255,255,0.85)';
+    ctx.strokeStyle = 'rgba(255,255,255,0.9)';
     ctx.lineWidth = 3;
     ctx.beginPath();
     ctx.arc(r, r, r - 2, 0, Math.PI * 2);
     ctx.stroke();
   }
+}
+
+/** North-up map for the phone, centred on the player, with every job point marked. */
+export function drawPhoneMap(
+  canvas: HTMLCanvasElement,
+  map: MapImage,
+  player: Vec2 & { heading: number },
+  points: { p: Vec2; colour: string }[],
+  zoom: number,
+): void {
+  const g = canvas.getContext('2d')!;
+  const w = canvas.width;
+  const h = canvas.height;
+  const k = zoom / map.scale;
+  const m = map.toImage(player);
+  g.setTransform(1, 0, 0, 1, 0, 0);
+  g.fillStyle = '#d8cdb8';
+  g.fillRect(0, 0, w, h);
+  g.setTransform(k, 0, 0, k, w / 2 - m.x * k, h / 2 - m.y * k);
+  g.drawImage(map.canvas, 0, 0);
+  g.setTransform(1, 0, 0, 1, 0, 0);
+  for (const pt of points) {
+    const q = map.toImage(pt.p);
+    dot(g, w / 2 + (q.x - m.x) * k, h / 2 + (q.y - m.y) * k, 8, pt.colour);
+  }
+  // Heading 0 faces +z, which is down on a north-up map.
+  arrow(g, w / 2, h / 2, Math.PI - player.heading, 11);
 }

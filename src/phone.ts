@@ -1,0 +1,327 @@
+import type { Bike, UpgradeKey } from './logic';
+import { MAX_UPGRADE, UPGRADES, clockText, distance, upgradeCost } from './logic';
+import {
+  type Career,
+  type Job,
+  type JobType,
+  type Offer,
+  type VehicleId,
+  VEHICLES,
+  cannotTake,
+  jobTarget,
+  rating,
+} from './career';
+import { type MapImage, drawPhoneMap } from './minimap';
+
+export interface Settings {
+  camera: 'chase' | 'first';
+  quality: 'high' | 'low';
+  showFps: boolean;
+  sound: boolean;
+}
+
+export interface PhoneState {
+  career: Career;
+  offers: Offer[];
+  job: Job | null;
+  player: Bike;
+  time: number;
+  settings: Settings;
+  map: MapImage | null;
+}
+
+export interface PhoneActions {
+  accept(offer: Offer): void;
+  cancelJob(): void;
+  buyVehicle(id: VehicleId): void;
+  useVehicle(id: VehicleId): void;
+  buyUpgrade(key: UpgradeKey): void;
+  setSetting<K extends keyof Settings>(key: K, value: Settings[K]): void;
+  close(): void;
+}
+
+type AppId = 'home' | 'deliveries' | 'rides' | 'routes' | 'wallet' | 'map' | 'garage' | 'settings';
+
+const APPS: { id: Exclude<AppId, 'home'>; name: string; icon: string; colour: string; jobs?: JobType }[] = [
+  { id: 'deliveries', name: 'Haraka', icon: '📦', colour: '#ff6b1a', jobs: 'delivery' },
+  { id: 'rides', name: 'Safiri', icon: '🚕', colour: '#111111', jobs: 'ride' },
+  { id: 'routes', name: 'Stage', icon: '🚌', colour: '#7b2dff', jobs: 'route' },
+  { id: 'map', name: 'Ramani', icon: '🗺️', colour: '#2a7de1' },
+  { id: 'wallet', name: 'Pesa', icon: '💰', colour: '#13a05f' },
+  { id: 'garage', name: 'Motors', icon: '🔧', colour: '#c0223f' },
+  { id: 'settings', name: 'Settings', icon: '⚙️', colour: '#5c6370' },
+];
+
+const APP_INFO: Record<JobType, { title: string; blurb: string; empty: string }> = {
+  delivery: { title: 'Haraka Deliveries', blurb: 'Parcels across the CBD. Faster = bigger tip.', empty: 'No parcels right now. New orders arrive every few seconds.' },
+  ride: { title: 'Safiri Rides', blurb: 'Pick up passengers. Stop fully so they can get in.', empty: 'No ride requests right now.' },
+  route: { title: 'Stage Matatu Routes', blurb: 'Run a route, stop at each stage, collect fares.', empty: 'No routes open right now.' },
+};
+
+const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+const ksh = (n: number) => `KSh ${Math.round(n).toLocaleString()}`;
+const mmss = (s: number) => `${Math.floor(Math.max(0, s) / 60)}:${String(Math.floor(Math.max(0, s) % 60)).padStart(2, '0')}`;
+const km = (m: number) => (m < 1000 ? `${Math.round(m / 10) * 10} m` : `${(m / 1000).toFixed(1)} km`);
+
+export class Phone {
+  isOpen = false;
+  private app: AppId = 'home';
+  private history: AppId[] = [];
+  private lastKey = '';
+  private zoom = 1;
+  private screen: HTMLElement;
+
+  constructor(
+    private root: HTMLElement,
+    private state: () => PhoneState,
+    private actions: PhoneActions,
+  ) {
+    this.screen = root.querySelector<HTMLElement>('#phone-screen')!;
+    root.querySelectorAll<HTMLButtonElement>('[data-phone]').forEach((b) =>
+      b.addEventListener('click', () => {
+        const what = b.dataset.phone;
+        if (what === 'close') this.actions.close();
+        else if (what === 'home') this.go('home', false);
+        else this.back();
+      }),
+    );
+    // Clicks inside the phone are handled by delegation so re-rendering never loses listeners.
+    this.screen.addEventListener('click', (e) => this.onClick(e));
+    this.screen.addEventListener('change', (e) => this.onChange(e));
+  }
+
+  open(app: AppId = this.app): void {
+    this.isOpen = true;
+    this.root.hidden = false;
+    this.go(app, false);
+  }
+
+  close(): void {
+    this.isOpen = false;
+    this.root.hidden = true;
+  }
+
+  /** Offers your current vehicle can take, per app, for the badge on the HUD button. */
+  pending(): number {
+    const s = this.state();
+    return s.job ? 0 : s.offers.filter((o) => !cannotTake(o, s.career.vehicle)).length;
+  }
+
+  private go(app: AppId, push = true): void {
+    if (push && this.app !== app) this.history.push(this.app);
+    if (!push) this.history = app === 'home' ? [] : ['home'];
+    this.app = app;
+    this.lastKey = '';
+    this.refresh(true);
+  }
+
+  private back(): void {
+    const prev = this.history.pop();
+    if (prev) {
+      this.app = prev;
+      this.lastKey = '';
+      this.refresh(true);
+    } else this.actions.close();
+  }
+
+  /** Re-render only when something the current app shows has changed. */
+  refresh(force = false): void {
+    if (!this.isOpen) return;
+    const s = this.state();
+    (this.root.querySelector('#phone-clock') as HTMLElement).textContent = clockText(s.time);
+    if (this.app === 'map') {
+      if (force || !this.screen.querySelector('canvas')) this.renderMap();
+      this.drawMap();
+      return;
+    }
+    const key = this.key(s);
+    if (!force && key === this.lastKey) return;
+    this.lastKey = key;
+    this.screen.innerHTML = this.render(s);
+  }
+
+  private key(s: PhoneState): string {
+    const offerIds = s.offers.map((o) => o.id).join(',');
+    const job = s.job ? `${s.job.offer.id}:${s.job.phase}:${s.job.stop}` : '-';
+    const minute = this.app === 'home' ? clockText(s.time) : '';
+    const near = this.app === 'deliveries' || this.app === 'rides' || this.app === 'routes' ? Math.round(s.player.x / 50) + ':' + Math.round(s.player.z / 50) : '';
+    return [this.app, offerIds, job, s.career.wallet, s.career.vehicle, s.career.owned.join(), JSON.stringify(s.career.upgrades), JSON.stringify(s.settings), minute, near].join('|');
+  }
+
+  private render(s: PhoneState): string {
+    switch (this.app) {
+      case 'home':
+        return this.renderHome(s);
+      case 'deliveries':
+        return this.renderJobs(s, 'delivery', '#ff6b1a');
+      case 'rides':
+        return this.renderJobs(s, 'ride', '#111');
+      case 'routes':
+        return this.renderJobs(s, 'route', '#7b2dff');
+      case 'wallet':
+        return this.renderWallet(s);
+      case 'garage':
+        return this.renderGarage(s);
+      case 'settings':
+        return this.renderSettings(s);
+      default:
+        return '';
+    }
+  }
+
+  private renderHome(s: PhoneState): string {
+    const counts: Partial<Record<JobType, number>> = {};
+    for (const o of s.offers) if (!cannotTake(o, s.career.vehicle)) counts[o.type] = (counts[o.type] ?? 0) + 1;
+    const apps = APPS.map((a) => {
+      const n = a.jobs && !s.job ? counts[a.jobs] ?? 0 : 0;
+      return `<button class="app" data-app="${a.id}"><span class="icon" style="background:${a.colour}">${a.icon}</span>${a.name}${n ? `<span class="count">${n}</span>` : ''}</button>`;
+    }).join('');
+    return `<div class="home">
+      <p class="home-time">${clockText(s.time)}</p>
+      <p class="home-date">Nairobi · ${esc(VEHICLES[s.career.vehicle].name)}</p>
+      <div class="apps">${apps}</div>
+    </div>`;
+  }
+
+  private activeCard(s: PhoneState): string {
+    if (!s.job) return '';
+    const j = s.job;
+    const target = jobTarget(j);
+    const step = j.offer.type === 'route'
+      ? `Stop ${j.stop + 1} of ${j.offer.stops.length} · ${j.aboard} on board`
+      : j.phase === 'pickup' ? 'Heading to pickup' : 'Heading to drop-off';
+    return `<div class="offer active-card">
+      <h4>${esc(j.offer.title)} <span>${ksh(j.offer.pay)}</span></h4>
+      <p>${esc(step)} · ${km(distance(s.player, target))} · ${mmss(j.timeLeft)} left</p>
+      <button data-cancel>Cancel job</button>
+    </div>`;
+  }
+
+  private renderJobs(s: PhoneState, type: JobType, colour: string): string {
+    const info = APP_INFO[type];
+    const list = s.offers
+      .filter((o) => o.type === type)
+      .sort((a, b) => distance(s.player, a.from) - distance(s.player, b.from))
+      .map((o) => {
+        const why = s.job ? 'Finish your current job first' : cannotTake(o, s.career.vehicle);
+        const who = o.type === 'ride' ? ` · ${o.passengers} ${o.passengers === 1 ? 'passenger' : 'passengers'}` : '';
+        return `<div class="offer">
+          <h4>${esc(o.title)} <span>${ksh(o.pay)}</span></h4>
+          <p>${esc(o.detail)}${who}</p>
+          <div class="meta"><span>📍 ${km(distance(s.player, o.from))} away</span><span>⏱ ${mmss(o.timeLimit)}</span><span>Expires ${mmss(o.expires - s.time)}</span></div>
+          <button data-accept="${o.id}" ${why ? 'disabled' : ''}>${why ? esc(why) : 'Accept'}</button>
+        </div>`;
+      })
+      .join('');
+    return `<div class="app-page">
+      <div class="app-head" style="background:${colour}"><h3>${info.title}</h3><p>${info.blurb}</p></div>
+      <div class="app-body">${this.activeCard(s)}${list || `<div class="empty">${info.empty}</div>`}</div>
+    </div>`;
+  }
+
+  private renderWallet(s: PhoneState): string {
+    const c = s.career;
+    const rows = c.history
+      .map((t) => `<div class="txn"><span>${esc(t.text)}<br><small class="muted">${clockText(t.time)}</small></span><span class="${t.amount >= 0 ? 'plus' : 'minus'}">${t.amount >= 0 ? '+' : '−'}${ksh(Math.abs(t.amount))}</span></div>`)
+      .join('');
+    return `<div class="app-page">
+      <div class="app-head" style="background:#13a05f"><h3>Pesa Wallet</h3><p>Your earnings and spending</p></div>
+      <div class="app-body">
+        <div class="offer"><p>Balance</p><div class="balance">${ksh(c.wallet)}</div>
+        <p>★ ${rating(c).toFixed(2)} rating · ${c.trips} trips · best combo x${c.bestCombo}</p></div>
+        <div class="offer">${rows || '<div class="empty">No transactions yet</div>'}</div>
+      </div>
+    </div>`;
+  }
+
+  private renderGarage(s: PhoneState): string {
+    const c = s.career;
+    const vehicles = (Object.keys(VEHICLES) as VehicleId[]).map((id) => {
+      const v = VEHICLES[id];
+      const owned = c.owned.includes(id);
+      const current = c.vehicle === id;
+      let button: string;
+      if (current) button = '<button disabled>In use</button>';
+      else if (owned) button = `<button data-use="${id}" ${s.job ? 'disabled' : ''}>${s.job ? 'Finish your job to switch' : 'Use this'}</button>`;
+      else button = `<button data-buy="${id}" ${c.wallet < v.price ? 'disabled' : ''}>Buy · ${ksh(v.price)}</button>`;
+      return `<div class="vehicle ${current ? 'current' : ''}"><h4>${esc(v.name)} <small>${owned ? 'Owned' : ksh(v.price)}</small></h4><p>${esc(v.blurb)}</p>${button}</div>`;
+    }).join('');
+    const spec = VEHICLES[c.vehicle];
+    const ups = (Object.keys(UPGRADES) as UpgradeKey[]).map((k) => {
+      const level = c.upgrades[c.vehicle][k];
+      const cost = upgradeCost(level, spec.upgradeScale);
+      const maxed = level >= MAX_UPGRADE;
+      return `<div class="upgrade"><div class="upgrade-head"><span>${UPGRADES[k].name}</span><small>${UPGRADES[k].desc}</small></div>
+        <div class="levels">${Array.from({ length: MAX_UPGRADE }, (_, i) => `<i class="${i < level ? 'on' : ''}"></i>`).join('')}</div>
+        <button data-upgrade="${k}" ${maxed || c.wallet < cost ? 'disabled' : ''}>${maxed ? 'Maxed out' : `Upgrade · ${ksh(cost)}`}</button></div>`;
+    }).join('');
+    return `<div class="app-page">
+      <div class="app-head" style="background:#c0223f"><h3>Motors</h3><p>Wallet ${ksh(c.wallet)}</p></div>
+      <div class="app-body">${vehicles}<h4 style="margin:8px 4px 0">Tune your ${esc(spec.name.toLowerCase())}</h4>${ups}</div>
+    </div>`;
+  }
+
+  private renderSettings(s: PhoneState): string {
+    const st = s.settings;
+    return `<div class="app-page">
+      <div class="app-head" style="background:#5c6370"><h3>Settings</h3><p>Camera, graphics and sound</p></div>
+      <div class="app-body settings-list">
+        <label>Camera <select data-setting="camera"><option value="chase" ${st.camera === 'chase' ? 'selected' : ''}>Behind</option><option value="first" ${st.camera === 'first' ? 'selected' : ''}>First person</option></select></label>
+        <label>Graphics <select data-setting="quality"><option value="high" ${st.quality === 'high' ? 'selected' : ''}>High</option><option value="low" ${st.quality === 'low' ? 'selected' : ''}>Low (faster)</option></select></label>
+        <label>Show FPS <input type="checkbox" data-setting="showFps" ${st.showFps ? 'checked' : ''}></label>
+        <label>Sound <input type="checkbox" data-setting="sound" ${st.sound ? 'checked' : ''}></label>
+        <p class="muted small">Graphics changes apply after restarting the game. Map data © OpenStreetMap contributors.</p>
+      </div>
+    </div>`;
+  }
+
+  private renderMap(): void {
+    this.screen.innerHTML = `<div class="map-app"><canvas width="620" height="1000"></canvas>
+      <div class="map-zoom"><button data-zoom="1">+</button><button data-zoom="-1">−</button></div>
+      <span class="map-credit">© OpenStreetMap contributors</span></div>`;
+  }
+
+  private drawMap(): void {
+    const s = this.state();
+    const canvas = this.screen.querySelector('canvas');
+    if (!canvas || !s.map) return;
+    const points: { p: { x: number; z: number }; colour: string }[] = [];
+    if (s.job) {
+      const o = s.job.offer;
+      const rest = o.type === 'route' ? o.stops.slice(s.job.stop) : [jobTarget(s.job)];
+      rest.forEach((p, i) => points.push({ p, colour: i === 0 ? '#ffd23f' : '#b48cff' }));
+    } else {
+      for (const o of s.offers) if (!cannotTake(o, s.career.vehicle)) points.push({ p: o.from, colour: '#ff6b1a' });
+    }
+    drawPhoneMap(canvas, s.map, s.player, points, 1.4 * this.zoom);
+  }
+
+  private onClick(e: Event): void {
+    const el = (e.target as HTMLElement).closest('button');
+    if (!el) return;
+    const s = this.state();
+    const d = el.dataset;
+    if (d.app) this.go(d.app as AppId);
+    else if (d.accept) {
+      const offer = s.offers.find((o) => o.id === Number(d.accept));
+      if (offer) this.actions.accept(offer);
+    } else if (d.cancel !== undefined) this.actions.cancelJob();
+    else if (d.buy) this.actions.buyVehicle(d.buy as VehicleId);
+    else if (d.use) this.actions.useVehicle(d.use as VehicleId);
+    else if (d.upgrade) this.actions.buyUpgrade(d.upgrade as UpgradeKey);
+    else if (d.zoom) {
+      this.zoom = Math.min(4, Math.max(0.35, this.zoom * (Number(d.zoom) > 0 ? 1.5 : 1 / 1.5)));
+      this.drawMap();
+      return;
+    }
+    this.refresh(true);
+  }
+
+  private onChange(e: Event): void {
+    const el = e.target as HTMLInputElement | HTMLSelectElement;
+    const key = el.dataset.setting as keyof Settings | undefined;
+    if (!key) return;
+    const value = el instanceof HTMLInputElement && el.type === 'checkbox' ? el.checked : el.value;
+    this.actions.setSetting(key, value as never);
+  }
+}

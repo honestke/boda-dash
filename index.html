@@ -2,42 +2,66 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
-    <meta name="theme-color" content="#1f1a17" />
-    <meta name="description" content="Boda Dash: weave through city traffic on a motorbike taxi, chain near misses and deliver parcels before the clock runs out." />
-    <title>Boda Dash</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+    <meta name="theme-color" content="#0b1028" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="description" content="Boda Dash: Nairobi. Drive the real streets of Nairobi as a boda rider, ride-hail driver and matatu operator." />
+    <title>Boda Dash: Nairobi</title>
   </head>
   <body>
     <canvas id="game"></canvas>
     <div id="speed-lines"></div>
     <div id="flash"></div>
 
+    <div id="loading" class="screen loading">
+      <div class="card">
+        <p class="kicker">Loading Nairobi</p>
+        <div class="bar"><div id="load-fill"></div></div>
+        <p id="load-text" class="muted">Reading the map…</p>
+      </div>
+    </div>
+
+    <!-- ===== HUD ===== -->
     <div id="hud" hidden>
       <div class="hud-top">
-        <div class="stat"><span class="label">Cash</span><span><small>KSh</small> <span id="score">0</span></span></div>
-        <div class="stat"><span class="label">Time</span><span id="time">0</span></div>
-        <div class="stat"><span class="label">Drops</span><span id="delivered">0</span></div>
+        <div class="pill"><small>KSh</small> <b id="wallet">0</b></div>
+        <div class="pill"><span id="clock">09:00</span></div>
+        <div class="pill">★ <b id="stars">5.0</b></div>
       </div>
+      <div id="fps" class="fps" hidden>60 fps</div>
 
-      <div class="job">
-        <span id="job-kind" class="badge">Parcel</span>
-        <span id="task">Collect the parcel</span>
-        <span id="dist" class="dist">0 m</span>
-        <span id="pips" class="pips" hidden><i></i><i></i><i></i></span>
+      <div id="job" class="job" hidden>
+        <div class="job-row">
+          <span id="job-badge" class="badge">Parcel</span>
+          <span id="job-title">Job</span>
+          <span id="job-time" class="job-time">0:00</span>
+        </div>
+        <div id="job-step" class="job-step">Go to the pickup</div>
+        <div class="job-row small">
+          <span id="job-dist" class="dist">0 m</span>
+          <span id="job-extra"></span>
+        </div>
       </div>
 
       <div id="combo" class="combo"><span class="combo-label">Near miss</span><span id="combo-count">x1</span><div class="combo-bar"><div id="combo-fill"></div></div></div>
       <div id="toast" class="toast"></div>
+      <div id="notice" class="notice" hidden></div>
 
       <canvas id="minimap" width="340" height="340"></canvas>
+      <div id="street" class="street"></div>
 
       <div class="gauges">
         <div id="speed" class="speed">0<small>km/h</small></div>
         <div class="nitro"><span>NITRO</span><div class="nitro-bar"><div id="nitro-fill"></div></div></div>
       </div>
 
-      <button id="mute" class="icon-btn" aria-label="Sound on or off">🔊</button>
-      <button id="pause-btn" class="icon-btn pause-btn" aria-label="Pause">❚❚</button>
+      <div class="side-buttons">
+        <button id="phone-btn" class="round" aria-label="Phone">📱<i id="phone-dot" hidden></i></button>
+        <button id="cam-btn" class="round" aria-label="Change camera">🎥</button>
+        <button id="horn-btn" class="round" aria-label="Horn">📯</button>
+        <button id="pause-btn" class="round" aria-label="Pause">❚❚</button>
+      </div>
 
       <div class="touch">
         <div class="touch-group">
@@ -45,47 +69,45 @@
           <button data-touch="right" aria-label="Steer right">▶</button>
         </div>
         <div class="touch-group">
-          <button data-touch="brake" aria-label="Brake">■</button>
+          <button data-touch="brake" class="brake" aria-label="Brake">■</button>
           <button data-touch="boost" class="boost" aria-label="Nitro">N₂O</button>
           <button data-touch="gas" class="gas" aria-label="Accelerate">▲</button>
         </div>
       </div>
     </div>
 
-    <section id="start-screen" class="screen title-screen">
+    <!-- ===== Phone ===== -->
+    <div id="phone" class="phone" hidden>
+      <div class="phone-frame">
+        <div class="status"><span id="phone-clock">09:00</span><span class="notch"></span><span>📶 🔋</span></div>
+        <div id="phone-screen" class="phone-screen"></div>
+        <div class="phone-nav">
+          <button data-phone="back" aria-label="Back">◀</button>
+          <button data-phone="home" aria-label="Home">●</button>
+          <button data-phone="close" aria-label="Close phone">✕</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- ===== Screens ===== -->
+    <section id="title-screen" class="screen title-screen" hidden>
       <div class="card">
-        <p class="kicker">City courier</p>
+        <p class="kicker">Nairobi · real streets</p>
         <h1>Boda<span>Dash</span></h1>
-        <p class="tagline">Weave through traffic. Chain near misses. Deliver before the clock runs out.</p>
-        <div class="wallet">Wallet: <b>KSh <span class="wallet-amount">0</span></b></div>
+        <p class="tagline">Start on a boda boda. Save up for a car and drive for a ride app. Then buy a matatu and run your own route.</p>
         <div class="buttons">
-          <button class="primary" data-start>Start shift</button>
-          <button class="secondary" data-garage>Garage</button>
+          <button class="primary" data-play>Play</button>
+          <button class="secondary" data-settings>Settings</button>
         </div>
         <details class="howto">
-          <summary>How to play</summary>
+          <summary>Controls</summary>
           <ul>
-            <li><b>W / ↑</b> gas · <b>S / ↓</b> brake · <b>A D / ← →</b> steer</li>
-            <li><b>Shift</b> nitro · <b>H</b> horn · <b>M</b> sound · <b>P</b> pause</li>
-            <li>Ride to the <span class="dot yellow"></span> yellow beam to collect, then the coloured beam to deliver.</li>
-            <li><b>Express</b> jobs pay double with less time. <b>Fragile</b> parcels lose value every time you crash.</li>
-            <li>Pass cars closely at speed for <b>near-miss combos</b>: extra cash and nitro.</li>
-            <li>Spend your earnings in the <b>garage</b> on a faster bike.</li>
+            <li><b>W / ↑</b> gas · <b>S / ↓</b> brake · <b>A D / ← →</b> steer · <b>Shift</b> nitro</li>
+            <li><b>Tab</b> or <b>F</b> phone · <b>V</b> first person · <b>H</b> horn · <b>M</b> sound · <b>P</b> pause</li>
+            <li>Take jobs in the phone apps. Passengers only get in and out when you stop.</li>
           </ul>
         </details>
-        <p class="best start-best"></p>
-      </div>
-    </section>
-
-    <section id="garage-screen" class="screen" hidden>
-      <div class="card wide">
-        <h2>Garage</h2>
-        <div class="wallet">Wallet: <b>KSh <span class="wallet-amount">0</span></b></div>
-        <div id="upgrades" class="upgrades"></div>
-        <div class="buttons">
-          <button class="primary" data-start>Start shift</button>
-          <button class="secondary" data-back>Back</button>
-        </div>
+        <p class="credit">Map data © OpenStreetMap contributors</p>
       </div>
     </section>
 
@@ -94,25 +116,27 @@
         <h2>Paused</h2>
         <div class="buttons">
           <button class="primary" data-resume>Resume</button>
-          <button class="secondary" data-quit>End shift</button>
+          <button class="secondary" data-settings>Settings</button>
+          <button class="secondary" data-title>Main menu</button>
         </div>
       </div>
     </section>
 
-    <section id="over-screen" class="screen" hidden>
+    <section id="settings-screen" class="screen" hidden>
       <div class="card">
-        <p class="kicker">Shift over</p>
-        <p class="big">KSh <span id="final-score">0</span></p>
-        <div class="summary">
-          <div><b id="final-drops">0</b><span>deliveries</span></div>
-          <div><b id="final-combo">0</b><span>best combo</span></div>
-          <div><b id="final-wallet">0</b><span>wallet (KSh)</span></div>
+        <h2>Settings</h2>
+        <div class="settings">
+          <label>Camera <select id="set-camera"><option value="chase">Behind</option><option value="first">First person</option></select></label>
+          <label>Graphics <select id="set-quality"><option value="high">High</option><option value="low">Low (faster)</option></select></label>
+          <label>Show FPS counter <input id="set-fps" type="checkbox" /></label>
+          <label>Sound <input id="set-sound" type="checkbox" /></label>
         </div>
-        <p id="best-line" class="best"></p>
-        <div class="buttons">
-          <button class="primary" data-start>Ride again</button>
-          <button class="secondary" data-garage>Garage</button>
-        </div>
+        <p class="muted small">Graphics changes apply when you next start the game.</p>
+        <div class="buttons"><button class="primary" data-settings-done>Done</button></div>
+        <details class="danger">
+          <summary>Reset progress</summary>
+          <button class="secondary" data-reset>Delete my save and start over</button>
+        </details>
       </div>
     </section>
 
