@@ -761,7 +761,8 @@ export function buildCity(world: World, quality: 'high' | 'low'): CityView {
     const count = Math.min(400, ((pmaxX - pminX) * (pmaxZ - pminZ)) / (high ? 260 : 600));
     for (let i = 0; i < count; i++) {
       const p = { x: pminX + rng() * (pmaxX - pminX), z: pminZ + rng() * (pmaxZ - pminZ) };
-      if (pointInPolygon(p, park)) trees.push(new THREE.Vector3(p.x, 0, p.z));
+      // Roads cross parks (Uhuru Park, the Haile Selassie exit): keep trees off them.
+      if (pointInPolygon(p, park) && roadClearance(world, p) > 1.5) trees.push(new THREE.Vector3(p.x, 0, p.z));
     }
   }
 

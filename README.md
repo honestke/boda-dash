@@ -4,6 +4,22 @@ A 3D driving life sim set on the real roads of Nairobi and Kiambu. You arrive in
 
 Built with TypeScript, Three.js and Vite. It runs in the browser on desktop and phones, and is packaged as an Android app with Capacitor. Every sound is made live in code; there are no audio files.
 
+![A boda on Kenyatta Avenue in the CBD](docs/cbd.jpg)
+
+| Day one: a bicycle outside your mabati room in Mathare | Evening rush: waiting at a red light |
+| --- | --- |
+| ![Bicycle outside the home in Mathare](docs/mathare.jpg) | ![Boda at a traffic light in the evening](docs/evening.jpg) |
+
+<p align="center"><img src="docs/region-map.jpg" width="300" alt="The phone map zoomed out to all of Nairobi and Kiambu, with petrol stations"><br><em>The phone map zoomed out to the whole region. Red dots are petrol stations.</em></p>
+
+## How a career goes
+
+1. **Bicycle** (KSh 500 in your pocket): pedal short deliveries, eat to keep your energy up, pay KSh 85 a night for your room.
+2. **Class A licence** at the driving school (KSh 7,500), then your papers: smart DL card and helmet and reflector jacket.
+3. **Boda on loan**: 10% deposit, daily repayments, fuel at real pump prices.
+4. **Class B and a saloon** for ride-hailing, with a PSV badge and a certificate of good conduct.
+5. **Pickup and matatu**: logistics loads and matatu routes, owned outright.
+
 ## Features
 
 - **Real Nairobi and Kiambu**, from OpenStreetMap: a 58 × 55 km region with 11,600 road segments, from Kikuyu and Limuru to Kiambu, Ruiru and Thika, with Thika Road, Waiyaki Way, Mombasa Road, Kiambu Road and Limuru Road.
@@ -26,7 +42,7 @@ Built with TypeScript, Three.js and Vite. It runs in the browser on desktop and 
   - **Pickup truck** logistics: carry loads of up to 1 tonne. Stop for 3 seconds to load and unload. Heavy loads make it slower.
 - **Realistic money**, in Kenyan shillings:
   - You start with KSh 500 and a second-hand bicycle. A boda (KSh 135,000) needs a class A licence (KSh 7,500) and a 10% deposit, then about KSh 293 a day.
-  - Rent for a bedsitter (KSh 200) and each vehicle's insurance, parking and SACCO fees are charged at midnight, together with loan repayments.
+  - Rent for your room (KSh 85) and each vehicle's insurance, parking and SACCO fees are charged at midnight, together with loan repayments.
   - A missed repayment adds arrears and a late fee. After 3 missed days the lender takes back the financed vehicle, boda included.
 - **Orders are hard to get**: they arrive by chance, mostly at the lunch (12–2) and evening (5–8) rush and hardly at all at night. New riders and riders with low ratings are sent fewer. Offers expire in under a minute, and another rider sometimes takes one before you do.
 - **Energy**: pedalling tires you fast, and driving tires you slowly. Eat at a kibanda (the **Chakula** app: chai na mandazi, chapati na maharagwe, ugali na nyama). An exhausted rider can barely move. A night's sleep restores you.
@@ -55,7 +71,7 @@ Built with TypeScript, Three.js and Vite. It runs in the browser on desktop and 
 - **Near-miss combos and nitro** for extra cash.
 - **Upgrades for each vehicle**: engine, turbo, tyres and nitro tank.
 - **Saves** your career, vehicles and position.
-- **Speedometer dial** with a nitro gauge, and a fuel gauge.
+- **Speedometer dial** with a nitro gauge and a fuel gauge built in.
 - **Mobile ready**: in a phone browser it goes fullscreen and turns to landscape when you press Play; held upright, it asks you to turn the phone. The Android app turns between both landscape sides automatically. Also an on-screen steering wheel you turn by dragging, gas and brake pedals, safe-area support, landscape lock on Android, low graphics mode, and an FPS counter.
 
 ## Controls
@@ -130,7 +146,12 @@ To rebuild the map, or to make a different area:
 
 ## Roadmap
 
+- Detailed 3D models of matatus, cars, bodas and people (free Sketchfab models, credited)
+- Every street in Westlands, Eastleigh, Kiambu town and Thika, not just the main roads
 - Buses with longer routes and more stages
-- More of Nairobi: Westlands, Upper Hill, Eastleigh, Thika Road
 - Rain and traffic police
 - Paint jobs and rider outfits
+
+## Status
+
+A playable prototype under active development. Saves may reset between versions.
