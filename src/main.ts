@@ -818,8 +818,10 @@ document.querySelectorAll<HTMLButtonElement>('[data-pump]').forEach((b) => b.add
 $('pause-btn').addEventListener('click', togglePause);
 
 function play(): void {
-  // On phones: fill the screen and turn to landscape (either way round), like a console game.
-  if (touchDevice && !document.fullscreenElement) {
+  // In a phone browser: fill the screen and turn to landscape (either way round), like a console game.
+  // The Android app is already full screen and landscape.
+  const inApp = !!(window as { Capacitor?: { isNativePlatform?(): boolean } }).Capacitor?.isNativePlatform?.();
+  if (touchDevice && !inApp && !document.fullscreenElement) {
     document.documentElement.requestFullscreen?.({ navigationUI: 'hide' })
       .then(() => (screen.orientation as ScreenOrientation & { lock?: (o: string) => Promise<void> }).lock?.('landscape'))
       .catch(() => undefined);

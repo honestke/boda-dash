@@ -17,8 +17,21 @@ until [ "$(shot title)" -gt 300000 ]; do
   sleep 5
 done
 echo "Loaded in about $((SECONDS - start)) s"
-adb shell input keyevent KEYCODE_ENTER
-sleep 45
+# Tap Play like a finger, until its yellow button is gone. Positions are for the 2400x1080 Pixel 6 profile.
+play_button() { # colour just above the word Play, as "r g b"
+  adb exec-out screencap | tail -c +$((16 + (780 * 2400 + 389) * 4 + 1)) | head -c 3 | od -An -tu1 | xargs
+}
+set +o pipefail
+for try in 1 2 3; do
+  echo "Play button colour: $(play_button)"
+  adb shell input swipe 389 824 389 824 150
+  sleep 30
+  read -r r g b <<< "$(play_button)"
+  if [ "$r" -gt 230 ] && [ "$g" -gt 180 ] && [ "$b" -lt 110 ]; then continue; fi
+  started=yes
+  break
+done
 [ "$(shot play)" -gt 300000 ] || { echo 'No 3D picture after pressing Play'; exit 1; }
+[ "$started" = yes ] || { echo 'Still on the title screen after tapping Play'; exit 1; }
 adb shell pidof com.honestke.bodadash
 if adb logcat -d | grep -q 'FATAL EXCEPTION'; then echo 'The app crashed'; exit 1; fi
