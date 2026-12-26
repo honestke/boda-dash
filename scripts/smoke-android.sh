@@ -9,6 +9,9 @@ shot() { adb exec-out screencap -p > "smoke/$1.png"; stat -c %s "smoke/$1.png"; 
 adb install boda-dash.apk
 # Skip Android's one-time full screen tip, which would take the key press meant for Play.
 adb shell settings put secure immersive_mode_confirmations confirmed
+# The slow emulator's own home screen may stop responding; keep its message off the game.
+adb shell settings put global hide_error_dialogs 1
+adb shell am force-stop com.google.android.apps.nexuslauncher || true
 adb logcat -c
 adb shell am start -W -n com.honestke.bodadash/.MainActivity
 start=$SECONDS
@@ -27,7 +30,9 @@ for try in 1 2 3; do
   adb shell input swipe 389 824 389 824 150
   sleep 30
   read -r r g b <<< "$(play_button)"
-  if [ "$r" -gt 230 ] && [ "$g" -gt 180 ] && [ "$b" -lt 110 ]; then continue; fi
+  echo "After the tap: $r $g $b"
+  # Still yellow, even if dimmed by something on top.
+  if [ "$r" -gt 80 ] && [ $((g * 10)) -gt $((r * 7)) ] && [ $((b * 2)) -lt "$r" ]; then continue; fi
   started=yes
   break
 done
