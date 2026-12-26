@@ -298,48 +298,67 @@ function tileGroup(group: THREE.Group): { tiles: Tile[]; props: PropTile[] } {
     const index = g.index;
     const pos = g.getAttribute('position');
     if (!index || !pos) continue;
-    const parts = new Map<string, number[]>();
-    for (let t = 0; t < index.count; t += 3) {
-      const a = index.getX(t), b = index.getX(t + 1), c = index.getX(t + 2);
-      const cx = (pos.getX(a) + pos.getX(b) + pos.getX(c)) / 3;
-      const cz = (pos.getZ(a) + pos.getZ(b) + pos.getZ(c)) / 3;
-      const key = Math.floor(cx / TILE) + ',' + Math.floor(cz / TILE);
-      let p = parts.get(key);
-      if (!p) parts.set(key, (p = []));
-      p.push(a, b, c);
-    }
-    if (parts.size <= 1) {
-      const [key] = parts.keys();
-      if (key) {
-        const [ix, iz] = key.split(',').map(Number);
-        tileFor((ix + 0.5) * TILE, (iz + 0.5) * TILE).group.add(child);
+    // Count each tile's triangles, then deal them out: plain arrays, as this runs over millions of vertices.
+    const count = index.count / 3;
+    const ix = index.array;
+    const p = pos.array;
+    const tileIds = new Map<number, number>();
+    const keys: [number, number][] = [];
+    const sizes: number[] = [];
+    const owner = new Uint32Array(count);
+    for (let t = 0; t < count; t++) {
+      const a = ix[t * 3] * 3, b = ix[t * 3 + 1] * 3, c = ix[t * 3 + 2] * 3;
+      const kx = Math.floor((p[a] + p[b] + p[c]) / 3 / TILE);
+      const kz = Math.floor((p[a + 2] + p[b + 2] + p[c + 2]) / 3 / TILE);
+      const key = (kx + 5000) * 10000 + kz + 5000;
+      let id = tileIds.get(key);
+      if (id === undefined) {
+        id = keys.length;
+        tileIds.set(key, id);
+        keys.push([kx, kz]);
+        sizes.push(0);
       }
-      continue;
+      owner[t] = id;
+      sizes[id]++;
     }
-    for (const [key, tris] of parts) {
+    const lists = sizes.map((n) => new Uint32Array(n));
+    const filled = new Uint32Array(sizes.length);
+    for (let t = 0; t < count; t++) lists[owner[t]][filled[owner[t]]++] = t;
+    const remap = new Uint32Array(pos.count);
+    const stamp = new Uint32Array(pos.count);
+    const used = new Uint32Array(pos.count);
+    lists.forEach((list, id) => {
       // Compact the vertices this tile uses.
-      const remap = new Map<number, number>();
-      const idx: number[] = [];
-      for (const v of tris) {
-        let n = remap.get(v);
-        if (n === undefined) remap.set(v, (n = remap.size));
-        idx.push(n);
+      let n = 0;
+      const idx = new Uint32Array(list.length * 3);
+      for (let i = 0; i < list.length; i++) {
+        for (let k = 0; k < 3; k++) {
+          const v = ix[list[i] * 3 + k];
+          if (stamp[v] !== id + 1) {
+            stamp[v] = id + 1;
+            remap[v] = n;
+            used[n++] = v;
+          }
+          idx[i * 3 + k] = remap[v];
+        }
       }
       const geo = new THREE.BufferGeometry();
       for (const name of Object.keys(g.attributes)) {
         const src = g.getAttribute(name);
-        const out = new Float32Array(remap.size * src.itemSize);
-        for (const [from, to] of remap) for (let k = 0; k < src.itemSize; k++) out[to * src.itemSize + k] = src.array[from * src.itemSize + k];
-        geo.setAttribute(name, new THREE.BufferAttribute(out, src.itemSize));
+        const w = src.itemSize;
+        const from = src.array;
+        const out = new Float32Array(n * w);
+        for (let i = 0; i < n; i++) for (let k = 0; k < w; k++) out[i * w + k] = from[used[i] * w + k];
+        geo.setAttribute(name, new THREE.BufferAttribute(out, w));
       }
-      geo.setIndex(idx);
+      geo.setIndex(new THREE.BufferAttribute(n < 65536 ? new Uint16Array(idx) : idx, 1));
       geo.computeBoundingSphere();
       const mesh = new THREE.Mesh(geo, child.material);
       mesh.castShadow = child.castShadow;
       mesh.receiveShadow = child.receiveShadow;
-      const [ix, iz] = key.split(',').map(Number);
-      tileFor((ix + 0.5) * TILE, (iz + 0.5) * TILE).group.add(mesh);
-    }
+      const [kx, kz] = keys[id];
+      tileFor((kx + 0.5) * TILE, (kz + 0.5) * TILE).group.add(mesh);
+    });
     group.remove(child);
     g.dispose();
   }

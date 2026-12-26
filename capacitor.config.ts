@@ -9,6 +9,10 @@ const config: CapacitorConfig = {
     // The game is drawn on a canvas; keep the WebView fast and quiet.
     webContentsDebuggingEnabled: false,
   },
+  plugins: {
+    // Full screen, drawing right up to the edges.
+    SystemBars: { hidden: true, style: 'DARK', initialViewportFitValueHint: 'cover' },
+  },
 };
 
 export default config;
