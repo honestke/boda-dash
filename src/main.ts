@@ -192,6 +192,7 @@ composer.addPass(grade);
 function draw(dt: number): void {
   grade.uniforms.time.value = (grade.uniforms.time.value + dt) % 100;
   if (high) composer.render(dt);
+  else renderer.render(scene, camera);
 }
 
 function resize(): void {
@@ -209,6 +210,31 @@ function resize(): void {
 }
 window.addEventListener('resize', resize);
 resize();
+
+// Trade sharpness for smoothness: drop the resolution while frames are slow, restore it when there is room.
+const fullRatio = renderer.getPixelRatio();
+let scale = 1;
+let scaleFrames = 0;
+let scaleTime = 0;
+let steadyTime = 0;
+function adaptResolution(ms: number): void {
+  if (ms > 1000) return; // the app was in the background
+  scaleFrames++;
+  scaleTime += ms;
+  if (scaleTime < 1500) return;
+  const fps = (scaleFrames * 1000) / scaleTime;
+  scaleFrames = scaleTime = 0;
+  steadyTime = fps > 54 ? steadyTime + 1 : 0;
+  let next = scale;
+  if (fps < 32) next = Math.max(0.5, scale - (fps < 20 ? 0.2 : 0.1));
+  else if (steadyTime >= 6) next = Math.min(1, scale + 0.1);
+  if (next === scale) return;
+  scale = next;
+  steadyTime = 0;
+  renderer.setPixelRatio(fullRatio * scale);
+  composer.setPixelRatio(fullRatio * scale);
+  resize();
+}
 
 // ---------- DOM ----------
 
@@ -314,7 +340,7 @@ const TRAFFIC = high ? 55 : 30;
 const WALKERS = high ? 120 : 50;
 
 const KIND_COLOUR: Record<string, number> = { standard: 0x37d67a, express: 0xff3d6e, fragile: 0x3db8ff, ride: 0xffd23f, route: 0xb48cff };
-const EYES: Record<VehicleId, [number, number, number]> = { bicycle: [0, 1.78, 0.02], boda: [0, 1.72, 0.12], saloon: [-0.4, 1.17, 0.15], pickup: [-0.4, 1.42, 0.35], matatu: [-0.4, 1.68, 1.4] };
+const EYES: Record<VehicleId, [number, number, number]> = { bicycle: [0, 1.62, -0.16], boda: [0, 1.56, -0.22], saloon: [-0.4, 1.19, -0.2], pickup: [-0.4, 1.42, 0.0], matatu: [-0.4, 1.66, 1.08] };
 const CHASE: Record<VehicleId, [number, number]> = { bicycle: [4.6, 2.1], boda: [5.2, 2.2], saloon: [7, 2.6], pickup: [8, 3], matatu: [9.5, 3.6] };
 
 function setVehicle(id: VehicleId): void {
@@ -1115,6 +1141,7 @@ const tmpV = new THREE.Vector3();
 const tmpQ = new THREE.Quaternion();
 const flip = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), Math.PI);
 const pitch = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), -0.06);
+const ridePitch = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), -0.2); // riders look down over the bars
 
 function chaseTargets(): { pos: THREE.Vector3; look: THREE.Vector3 } {
   const f = forward(player.heading);
@@ -1145,7 +1172,7 @@ function updateCamera(dt: number, title: boolean): void {
     vehicle.root.updateMatrixWorld(true);
     eye.getWorldPosition(camera.position);
     eye.getWorldQuaternion(tmpQ);
-    camera.quaternion.copy(tmpQ).multiply(flip).multiply(pitch);
+    camera.quaternion.copy(tmpQ).multiply(flip).multiply(driving === 'boda' || driving === 'bicycle' ? ridePitch : pitch);
     snapCamera();
   } else {
     const t = chaseTargets();
@@ -1180,6 +1207,7 @@ let fpsTime = 0;
 
 function frame(now: number): void {
   const dt = Math.min(0.05, (now - last) / 1000);
+  if (mode === 'playing') adaptResolution(now - last);
   last = now;
   requestAnimationFrame(frame);
 
@@ -1354,7 +1382,8 @@ function frame(now: number): void {
   cityView?.setNight(night);
   stationView?.setNight(night);
   setCarLights(night);
-  vehicle?.update(night, boosting, clock, steer);
+  const tankLitres = VEHICLES[career.vehicle].tank;
+  vehicle?.update(night, boosting, clock, steer, Math.abs(player.speed) * 3.6, test || !tankLitres ? 1 : career.fuel[career.vehicle] / tankLitres);
   // Glow only for lights after dark: by day the HDR sky would bloom into a haze.
   bloom.strength = night * 0.55;
   bloom.enabled = night > 0.05;

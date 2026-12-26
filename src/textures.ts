@@ -21,6 +21,8 @@ export function setTextureQuality(q: 'high' | 'low'): void {
   SIZE = q === 'high' ? 512 : 256;
 }
 
+export const lowTextures = (): boolean => SIZE < 512;
+
 // ---------- Noise ----------
 
 /** Tileable value noise with `cells` lattice cells across the tile. */
@@ -779,6 +781,7 @@ export function photo(s: PBRSet, id: string, scale: number): PBRSet {
     img.src = base + file;
   };
   swap(s.map, 'diff.jpg');
+  if (lowTextures()) return s; // phones skip the relief and gloss maps
   swap(s.normalMap, 'nor_gl.jpg');
   swap(s.roughnessMap, 'rough.jpg');
   return s;

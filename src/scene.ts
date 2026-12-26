@@ -22,6 +22,7 @@ import {
   photo,
   repeat,
   roof,
+  lowTextures,
   setTextureQuality,
   shopfronts,
   soil,
@@ -30,14 +31,16 @@ import {
   MAT,
   buildBicycle,
   buildMotorbike,
-  buildPerson,
   carWheel,
   setVehicleLights,
   trafficLook,
   trafficStyle,
   vehicleBody,
   vehicleMaterials,
+  BIKE_POD_TILT,
 } from './models';
+import { bikeInstruments, carInterior, type Gauges } from './cockpit';
+import { buildPerson, reach, type Person } from './people';
 
 // ---------- Geometry builder ----------
 /** Collects flat triangles into one BufferGeometry. */
@@ -219,21 +222,28 @@ export interface CityView {
   update(focus: Vec2): void;
 }
 
-const TILE = 750; // metres
+/** Tile size in metres: finer on phones, so less of what is off screen gets drawn. */
+let TILE = 500;
+const PROP_TILE = 150; // trees and lamp posts, which switch to simple shapes with distance
 
 /**
  * Split every mesh in `group` into square tiles so far-away parts can be hidden.
  * Plain meshes are cut by triangle; instanced meshes by instance position.
  */
-function tileGroup(group: THREE.Group): { tiles: { group: THREE.Group; x: number; z: number; near: THREE.Object3D[] }[] } {
-  const tiles = new Map<string, { group: THREE.Group; x: number; z: number; near: THREE.Object3D[] }>();
+interface Tile { group: THREE.Group; x: number; z: number }
+/** One patch of trees or lamp posts, with full and simple versions. */
+interface PropTile { x: number; z: number; full: THREE.Object3D; simple: THREE.Object3D | null }
+
+function tileGroup(group: THREE.Group): { tiles: Tile[]; props: PropTile[] } {
+  const tiles = new Map<string, Tile>();
+  const props: PropTile[] = [];
   const tileFor = (x: number, z: number) => {
     const ix = Math.floor(x / TILE);
     const iz = Math.floor(z / TILE);
     const key = ix + ',' + iz;
     let t = tiles.get(key);
     if (!t) {
-      t = { group: new THREE.Group(), x: (ix + 0.5) * TILE, z: (iz + 0.5) * TILE, near: [] };
+      t = { group: new THREE.Group(), x: (ix + 0.5) * TILE, z: (iz + 0.5) * TILE };
       tiles.set(key, t);
     }
     return t;
@@ -241,11 +251,13 @@ function tileGroup(group: THREE.Group): { tiles: { group: THREE.Group; x: number
   for (const child of [...group.children]) {
     if (child.userData.whole) continue;
     if (child instanceof THREE.InstancedMesh) {
+      const isProp = !!child.userData.prop;
+      const size = isProp ? PROP_TILE : TILE;
       const buckets = new Map<string, number[]>();
       const m = new THREE.Matrix4();
       for (let i = 0; i < child.count; i++) {
         child.getMatrixAt(i, m);
-        const key = Math.floor(m.elements[12] / TILE) + ',' + Math.floor(m.elements[14] / TILE);
+        const key = Math.floor(m.elements[12] / size) + ',' + Math.floor(m.elements[14] / size);
         let b = buckets.get(key);
         if (!b) buckets.set(key, (b = []));
         b.push(i);
@@ -262,9 +274,21 @@ function tileGroup(group: THREE.Group): { tiles: { group: THREE.Group; x: number
         part.frustumCulled = true;
         part.computeBoundingSphere();
         child.getMatrixAt(list[0], m);
-        const tile = tileFor(m.elements[12], m.elements[14]);
-        tile.group.add(part);
-        if (child.userData.near) tile.near.push(part);
+        if (!isProp) {
+          tileFor(m.elements[12], m.elements[14]).group.add(part);
+          continue;
+        }
+        let simple: THREE.InstancedMesh | null = null;
+        const far = child.userData.far as THREE.BufferGeometry | undefined;
+        if (far) {
+          simple = new THREE.InstancedMesh(far, child.material, list.length);
+          simple.instanceMatrix = part.instanceMatrix;
+          simple.instanceColor = part.instanceColor;
+          simple.computeBoundingSphere();
+          group.add(simple);
+        }
+        group.add(part);
+        props.push({ x: (Math.floor(m.elements[12] / PROP_TILE) + 0.5) * PROP_TILE, z: (Math.floor(m.elements[14] / PROP_TILE) + 0.5) * PROP_TILE, full: part, simple });
       }
       group.remove(child);
       continue;
@@ -320,7 +344,7 @@ function tileGroup(group: THREE.Group): { tiles: { group: THREE.Group; x: number
     g.dispose();
   }
   for (const t of tiles.values()) group.add(t.group);
-  return { tiles: [...tiles.values()] };
+  return { tiles: [...tiles.values()], props };
 }
 
 const MABATI_TINTS = ['#b8b2a6', '#a9a399', '#9c6a4a', '#8a5a3c', '#7f9bb0', '#6f9a7c', '#c9c1b0', '#a3794f'];
@@ -344,17 +368,14 @@ function safeColour(css: string | undefined, fallback: string): THREE.Color {
 function pbrMaterial(set: PBRSet, extra: THREE.MeshStandardMaterialParameters = {}, normal = 1): THREE.MeshStandardMaterial {
   return new THREE.MeshStandardMaterial({
     map: set.map,
-    normalMap: set.normalMap,
-    normalScale: new THREE.Vector2(normal, normal),
-    roughnessMap: set.roughnessMap,
-    roughness: 1,
+    ...(lowTextures() ? { roughness: 0.9 } : { normalMap: set.normalMap, normalScale: new THREE.Vector2(normal, normal), roughnessMap: set.roughnessMap, roughness: 1 }),
     ...extra,
   });
 }
 
 /** Smooth, lumpy canopy made of several blobs. */
-function canopy(blobs: [number, number, number, number][], seed: number): THREE.BufferGeometry {
-  const parts = blobs.map(([x, y, z, r]) => new THREE.IcosahedronGeometry(r, 2).translate(x, y, z));
+function canopy(blobs: [number, number, number, number][], seed: number, detail = 2): THREE.BufferGeometry {
+  const parts = blobs.map(([x, y, z, r]) => new THREE.IcosahedronGeometry(r, detail).translate(x, y, z));
   let g = mergeGeometries(parts)!;
   g.deleteAttribute('uv');
   g.deleteAttribute('normal');
@@ -396,6 +417,7 @@ function trunk(height: number, branches: [number, number, number][]): THREE.Buff
 export function buildCity(world: World, quality: 'high' | 'low'): CityView {
   setTextureQuality(quality);
   const high = quality === 'high';
+  TILE = high ? 500 : 250;
   const group = new THREE.Group();
   const rng = makeRng(42);
   const { minX, minZ, maxX, maxZ } = world.bounds;
@@ -409,6 +431,7 @@ export function buildCity(world: World, quality: 'high' | 'low'): CityView {
   ground.rotation.x = -Math.PI / 2;
   ground.position.set(cx, 0, cz);
   ground.receiveShadow = true;
+  ground.renderOrder = 2; // drawn last, so nothing hidden behind buildings is shaded
   group.add(ground);
 
   // Parks.
@@ -779,6 +802,8 @@ export function buildCity(world: World, quality: 'high' | 'low'): CityView {
   poles.forEach((m, i) => poleMesh.setMatrixAt(i, m));
   poleMesh.count = poles.length;
   poleMesh.castShadow = true;
+  poleMesh.userData.prop = true;
+  poleMesh.userData.far = mergeGeometries([new THREE.CylinderGeometry(0.1, 0.14, 9, 3, 1, true).translate(0, 4.5, 0), new THREE.BoxGeometry(0.2, 0.12, 2.4).translate(0, 8.98, 1.3)])!;
   const bulbMat = new THREE.MeshBasicMaterial({ color: 0xfff0c8, toneMapped: false });
   const bulbMesh = new THREE.InstancedMesh(new THREE.BoxGeometry(0.34, 0.04, 0.75), bulbMat, Math.max(1, bulbs.length));
   bulbs.forEach((m, i) => bulbMesh.setMatrixAt(i, m));
@@ -814,14 +839,20 @@ export function buildCity(world: World, quality: 'high' | 'low'): CityView {
     { // broad-leaved street tree
       trunk: trunk(3.2, [[0.9, 3.6, 0.3], [-0.7, 3.4, -0.4], [0.1, 3.8, -0.8]]),
       crown: canopy([[0, 4.6, 0, 1.9], [1.1, 4.2, 0.3, 1.4], [-1.0, 4.3, -0.4, 1.5], [0.2, 5.4, -0.3, 1.3], [-0.2, 4.1, 1.0, 1.3]], 1),
+      far: canopy([[0, 4.6, 0, 1.9], [1.1, 4.2, 0.3, 1.4], [-1.0, 4.3, -0.4, 1.5], [0.2, 5.4, -0.3, 1.3], [-0.2, 4.1, 1.0, 1.3]], 1, 0),
+      height: 4,
     },
     { // flat-topped acacia
       trunk: trunk(3.6, [[1.4, 4.2, 0.2], [-1.2, 4.0, -0.5], [0.3, 4.3, 1.2]]),
       crown: canopy([[0, 4.6, 0, 1.6], [1.6, 4.5, 0.3, 1.4], [-1.5, 4.4, -0.5, 1.5], [0.4, 4.6, 1.5, 1.3], [-0.4, 4.6, -1.6, 1.3]], 2).scale(1, 0.38, 1).translate(0, 2.9, 0),
+      far: canopy([[0, 4.6, 0, 1.6], [1.6, 4.5, 0.3, 1.4], [-1.5, 4.4, -0.5, 1.5], [0.4, 4.6, 1.5, 1.3], [-0.4, 4.6, -1.6, 1.3]], 2, 0).scale(1, 0.38, 1).translate(0, 2.9, 0),
+      height: 3.8,
     },
     { // tall eucalyptus-like
       trunk: trunk(6, [[0.6, 6.5, 0.2], [-0.5, 6.0, -0.3]]),
       crown: canopy([[0, 7, 0, 1.4], [0.5, 8.2, 0.2, 1.2], [-0.4, 6.2, -0.3, 1.3], [0.1, 9.2, -0.1, 0.9]], 3),
+      far: canopy([[0, 7, 0, 1.4], [0.5, 8.2, 0.2, 1.2], [-0.4, 6.2, -0.3, 1.3], [0.1, 9.2, -0.1, 0.9]], 3, 0),
+      height: 6.6,
     },
   ];
   const buckets: THREE.Vector3[][] = [[], [], []];
@@ -842,23 +873,32 @@ export function buildCity(world: World, quality: 'high' | 'low'): CityView {
       crowns.setColorAt(i, purple ? colour.set('#b49ae8') : colour.setHSL(0.24 + rng() * 0.06, 0.35 + rng() * 0.2, 0.42 + rng() * 0.15));
     });
     trunks.castShadow = crowns.castShadow = true;
-    trunks.userData.near = crowns.userData.near = true; // trees fade out sooner than buildings
+    trunks.userData.prop = crowns.userData.prop = true;
+    trunks.userData.far = new THREE.CylinderGeometry(0.1, 0.16, sp.height, 4, 1, true).translate(0, sp.height / 2, 0);
+    crowns.userData.far = sp.far;
     crowns.receiveShadow = true;
     group.add(trunks, crowns);
   });
 
   ground.userData.whole = true;
-  const { tiles } = tileGroup(group);
-  const viewRange = high ? 1500 : 1000;
+  const { tiles, props } = tileGroup(group);
+  const viewRange = high ? 1500 : VIEW_LOW;
+  const fullRange = high ? 170 : 75; // trees and lamps at full detail
+  const simpleRange = high ? 800 : 380;
+  let lastX = Infinity;
+  let lastZ = Infinity;
   return {
     group,
     update(focus) {
-      for (const t of tiles) {
-        const dx = Math.abs(t.x - focus.x);
-        const dz = Math.abs(t.z - focus.z);
-        t.group.visible = dx < viewRange && dz < viewRange;
-        const near = dx < viewRange * 0.55 && dz < viewRange * 0.55;
-        for (const o of t.near) o.visible = near;
+      if (Math.hypot(focus.x - lastX, focus.z - lastZ) < 8) return;
+      lastX = focus.x;
+      lastZ = focus.z;
+      const reach = viewRange + TILE / 2;
+      for (const t of tiles) t.group.visible = Math.abs(t.x - focus.x) < reach && Math.abs(t.z - focus.z) < reach;
+      for (const p of props) {
+        const d = Math.max(Math.abs(p.x - focus.x), Math.abs(p.z - focus.z)) - PROP_TILE / 2;
+        p.full.visible = d < fullRange;
+        if (p.simple) p.simple.visible = d >= fullRange && d < simpleRange;
       }
     },
     setNight(night) {
@@ -871,6 +911,9 @@ export function buildCity(world: World, quality: 'high' | 'low'): CityView {
 }
 
 // ---------- Sky and light ----------
+
+/** How far phones draw the city; haze hides the edge. */
+const VIEW_LOW = 550;
 
 export interface Environment {
   sun: THREE.DirectionalLight;
@@ -937,7 +980,7 @@ export function createEnvironment(scene: THREE.Scene, renderer: THREE.WebGLRende
   });
 
   const fogColour = new THREE.Color();
-  scene.fog = new THREE.Fog(fogColour, 300, 1500);
+  scene.fog = quality === 'high' ? new THREE.Fog(fogColour, 300, 1500) : new THREE.Fog(fogColour, 160, VIEW_LOW);
   const background = new THREE.Color();
   scene.background = background;
 
@@ -1043,7 +1086,7 @@ export interface VehicleModel {
   wheel: THREE.Object3D | null; // steering wheel or handlebar, turned with steering
   setCargo(kind: 'parcel' | 'express' | 'fragile' | 'cargo' | null, passengers: number): void;
   spin(distance: number): void;
-  update(night: number, boosting: boolean, t: number, steer: number): void;
+  update(night: number, boosting: boolean, t: number, steer: number, kmh?: number, fuel?: number): void;
 }
 
 const SKINS = [0x5a3825, 0x6e4530, 0x8d5a3b, 0x3f2a1d, 0xa8754f, 0x4a2e1f];
@@ -1063,6 +1106,29 @@ const box = (w: number, h: number, d: number, m: THREE.Material, x: number, y: n
   return mesh;
 };
 
+/** Lean a rider forward until both hands rest on the grips. */
+function holdBars(p: Person, bars: THREE.Object3D, grips: [THREE.Vector3, THREE.Vector3], space: THREE.Object3D): void {
+  space.updateMatrixWorld(true);
+  for (let lean = 0.1; lean <= 0.75; lean += 0.05) {
+    p.spine.rotation.x = lean;
+    p.head.rotation.x = -lean * 0.8;
+    p.spine.updateWorldMatrix(true, false);
+    const to = grips.map((g) => p.spine.worldToLocal(bars.localToWorld(g.clone())));
+    if (lean < 0.74 && to.some((t, i) => t.distanceTo(p.shoulder[i].position) > 0.55)) continue;
+    to.forEach((t, i) => reach(p, i as 0 | 1, t));
+    return;
+  }
+}
+
+/** Hide everything but the arms, for first person. */
+function armsOnly(p: Person): void {
+  const arms = new Set<THREE.Object3D>();
+  for (const s of p.shoulder) s.traverse((o) => arms.add(o));
+  p.root.traverse((o) => {
+    if (o instanceof THREE.Mesh && !arms.has(o)) o.visible = false;
+  });
+}
+
 export function buildPlayerVehicle(id: PlayerVehicle): VehicleModel {
   const root = new THREE.Group();
   const tilt = new THREE.Group();
@@ -1078,6 +1144,11 @@ export function buildPlayerVehicle(id: PlayerVehicle): VehicleModel {
   let cargoLoad: THREE.Object3D | null = null;
   const parcelMat = new THREE.MeshStandardMaterial({ color: 0xb07a45, roughness: 0.85 });
   let wheelRadius = 0.31;
+  let gauges: Gauges | null = null;
+  let hold = () => {};
+  let holdFirst = () => {};
+  let heldAt = 0;
+  let firstPerson = (_on: boolean) => {};
 
   const flameMat = new THREE.MeshBasicMaterial({ color: 0x6fd3ff, toneMapped: false, transparent: true, opacity: 0.9 });
   const flame = new THREE.Mesh(new THREE.ConeGeometry(0.12, 0.8, 10).rotateX(-Math.PI / 2), flameMat);
@@ -1094,12 +1165,28 @@ export function buildPlayerVehicle(id: PlayerVehicle): VehicleModel {
     tilt.add(bike.frame, bike.front, bike.rearWheel);
     wheels.push(bike.frontWheel, bike.rearWheel);
     steeringWheel = bike.front;
-    const riderPerson = buildPerson(cycle ? { skin: 0x5a3825, top: 0xd7263d, bottom: 0x2e3a59 } : { skin: 0x5a3825, top: 0x2c3442, bottom: 0x1f1f22, helmet: 0xf2b705, vest: true });
+    const riderPerson = buildPerson(cycle ? { skin: 0x5a3825, top: 0xd7263d, bottom: 0x2e3a59, grip: true } : { skin: 0x5a3825, top: 0x2c3442, bottom: 0x1f1f22, helmet: 0xf2b705, vest: true, grip: true });
     riderPerson.pose('ride');
-    riderPerson.root.position.set(0, 1.0, -0.28);
     rider.add(riderPerson.root);
+    riderPerson.root.position.set(0, cycle ? 1.02 : 1.0, cycle ? -0.2 : -0.28);
+    holdBars(riderPerson, bike.front, bike.grips, tilt);
+    hold = () => holdBars(riderPerson, bike.front, bike.grips, tilt);
+    // In first person only the arms are drawn, from a second copy of the rider.
+    const arms = buildPerson(cycle ? { skin: 0x5a3825, top: 0xd7263d, bottom: 0x2e3a59, grip: true } : { skin: 0x5a3825, top: 0x2c3442, bottom: 0x1f1f22, vest: true, grip: true });
+    armsOnly(arms);
+    arms.pose('ride');
+    arms.root.position.copy(riderPerson.root.position);
+    cockpit.add(arms.root);
+    holdBars(arms, bike.front, bike.grips, tilt);
+    holdFirst = () => holdBars(arms, bike.front, bike.grips, tilt);
+    if (!cycle) {
+      const dial = bikeInstruments();
+      dial.panel.rotation.set(BIKE_POD_TILT, Math.PI, 0, 'XYZ');
+      dial.panel.position.set(0, 0.19, 0.03).add(new THREE.Vector3(0, Math.sin(BIKE_POD_TILT) * 0.027, -Math.cos(BIKE_POD_TILT) * 0.027));
+      bike.front.add(dial.panel);
+      gauges = dial.gauges;
+    }
     parcel = box(0.5, 0.42, 0.46, parcelMat, bike.rack.x, bike.rack.y + 0.22, bike.rack.z);
-    if (cycle) riderPerson.root.position.set(0, 1.02, -0.2);
     tilt.add(parcel);
     flame.position.set(0.17, 0.45, -1.0);
     head.position.set(0, 1.08, 0.8);
@@ -1117,14 +1204,14 @@ export function buildPlayerVehicle(id: PlayerVehicle): VehicleModel {
     for (const z of [-s.wheelBase / 2, s.wheelBase / 2]) {
       for (const x of [-1, 1] as const) {
         const w = carWheel(s.wheelR, s.wheelW, x);
-        w.position.set(x * (s.width / 2 - s.wheelW / 2 + 0.02), s.wheelR, z);
+        w.position.set(x * (s.width / 2 - s.wheelW / 2 - 0.02), s.wheelR, z);
         tilt.add(w);
         wheels.push(w);
       }
     }
     // Cabin interior, seen through the glass.
-    const seatY = isMatatu ? 0.85 : 0.48;
-    const rows = isMatatu ? [s.length / 2 - 1.25, 0.6, -0.3, -1.2, -2.0] : isPickup ? [0.1] : [0.15, -0.75];
+    const seatY = isMatatu ? 0.85 : isPickup ? 0.66 : 0.48;
+    const rows = isMatatu ? [s.length / 2 - 1.25, 0.6, -0.3, -1.2, -2.0] : isPickup ? [0.0] : [-0.2, -1.0];
     if (isPickup) {
       // Load in the bed: sacks and crates, shown while carrying cargo.
       const load = new THREE.Group();
@@ -1141,7 +1228,7 @@ export function buildPlayerVehicle(id: PlayerVehicle): VehicleModel {
     }
     // Driver on the right, as in Kenya.
     const driverZ = rows[0];
-    const driver = buildPerson({ ...randomLook(3), top: isMatatu ? 0x6b2d8f : 0x2a5aa8 });
+    const driver = buildPerson({ ...randomLook(3), top: isMatatu ? 0x6b2d8f : 0x2a5aa8, grip: true });
     driver.pose('sit');
     driver.root.position.set(-0.4, seatY + 0.07, driverZ);
     rider.add(driver.root);
@@ -1159,38 +1246,37 @@ export function buildPlayerVehicle(id: PlayerVehicle): VehicleModel {
     flame.position.set(0.55, 0.32, -s.length / 2 - 0.35);
     head.position.set(0, s.light, s.length / 2 - 0.1);
 
-    // First person: dashboard, gauges, pillars, roof lining and mirror.
-    const dashZ = driverZ + (isMatatu ? 0.75 : 0.72);
-    const dashY = seatY + (isMatatu ? 0.55 : 0.5);
-    const dash = new THREE.Mesh(new THREE.CapsuleGeometry(0.16, s.width - 0.5, 6, 12).rotateZ(Math.PI / 2), MAT.dash);
-    dash.scale.set(1, 1, 1.6);
-    dash.position.set(0, dashY, dashZ);
-    cockpit.add(dash);
-    const gauge = new THREE.Mesh(new THREE.CircleGeometry(0.07, 24), new THREE.MeshStandardMaterial({ color: 0x0b0b0c, emissive: 0x1f3a52, emissiveIntensity: 0.8 }));
-    for (const dx of [-0.08, 0.08]) {
-      const g = gauge.clone();
-      g.position.set(-0.4 + dx, dashY + 0.12, dashZ - 0.22);
-      g.rotation.x = -0.4;
-      g.rotation.y = Math.PI;
-      cockpit.add(g);
-    }
-    const sw = new THREE.Group();
-    sw.position.set(-0.4, dashY + 0.05, dashZ - 0.36);
-    sw.rotation.x = -0.4;
-    sw.add(new THREE.Mesh(new THREE.TorusGeometry(0.18, 0.022, 10, 32), MAT.plastic));
-    sw.add(box(0.3, 0.05, 0.03, MAT.plastic, 0, -0.04, 0));
-    sw.add(new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 0.05, 16).rotateX(Math.PI / 2), MAT.trim));
-    cockpit.add(sw);
-    steeringWheel = sw;
-    const roofY = s.cabin[1][1] - 0.04;
-    cockpit.add(box(s.width - 0.2, 0.04, 2.2, new THREE.MeshStandardMaterial({ color: 0xc9c3b6, roughness: 0.95 }), 0, roofY, driverZ - 0.6));
-    const paintMat = (body.material as THREE.Material[])[parts.slots.indexOf('paint')];
-    for (const x of [-1, 1]) {
-      const pillar = box(0.07, 0.75, 0.07, paintMat, x * (s.width / 2 - 0.14), dashY + 0.4, dashZ - 0.05);
-      pillar.rotation.x = -0.55;
-      cockpit.add(pillar);
-    }
-    cockpit.add(box(0.22, 0.06, 0.02, MAT.glass, 0, roofY - 0.09, dashZ - 0.35));
+    // First person: the interior, with the driver's arms on the wheel.
+    const mats = body.material as THREE.Material[];
+    const cover = mats[parts.slots.indexOf('cover')].clone();
+    mats[parts.slots.indexOf('cover')] = cover;
+    firstPerson = (on) => (cover.visible = !on);
+    const dash = new THREE.Vector3(0, seatY + (isMatatu ? 0.5 : 0.49), driverZ + (isMatatu ? 0.52 : 0.56));
+    const cabin = carInterior({ width: s.width, dash, driverX: -0.4, roofY: s.roofY - 0.06, seatY, topSpeed: isMatatu ? 160 : 180, van: isMatatu, glass: s.glass, beltY: s.beltY });
+    cockpit.add(cabin.group);
+    steeringWheel = cabin.wheel;
+    gauges = cabin.gauges;
+    const look = { ...randomLook(3), top: isMatatu ? 0x6b2d8f : 0x2a5aa8, grip: true };
+    const arms = buildPerson(look);
+    armsOnly(arms);
+    arms.pose('sit');
+    arms.root.position.copy(driver.root.position);
+    cockpit.add(arms.root);
+    const holdWheel = (p: Person) => {
+      p.spine.rotation.x = 0.02;
+      p.spine.updateWorldMatrix(true, false);
+      ([0, 1] as const).forEach((i) => {
+        // Hands sit at ten to two and slide on the rim as it turns further.
+        const a = (i === 0 ? Math.PI - 0.35 : 0.35) + cabin.wheel.rotation.z * 0.55;
+        const at = new THREE.Vector3(Math.cos(a) * cabin.rim, Math.sin(a) * cabin.rim, -0.02).applyEuler(new THREE.Euler(cabin.wheel.rotation.x, 0, 0)).add(cabin.wheel.position);
+        reach(p, i, p.spine.worldToLocal(tilt.localToWorld(at)));
+      });
+    };
+    tilt.updateMatrixWorld(true);
+    holdWheel(driver);
+    holdWheel(arms);
+    hold = () => holdWheel(driver);
+    holdFirst = () => holdWheel(arms);
   }
 
   return {
@@ -1210,13 +1296,25 @@ export function buildPlayerVehicle(id: PlayerVehicle): VehicleModel {
     spin(distance) {
       for (const w of wheels) w.rotation.x += distance / wheelRadius;
     },
-    update(night, boosting, t, steer) {
+    update(night, boosting, t, steer, kmh = 0, fuel = 1) {
       head.intensity = night * 60;
       flame.visible = boosting;
       if (boosting) flame.scale.set(1, 1, 0.7 + Math.sin(t * 60) * 0.25 + Math.random() * 0.2);
       if (steeringWheel) {
         if (id === 'boda' || id === 'bicycle') steeringWheel.rotation.y = steer * 0.3;
         else steeringWheel.rotation.z = steer * 1.4;
+        // Arms follow the bars, but only when they have moved enough to see.
+        if (Math.abs(steer - heldAt) > 0.004) {
+          heldAt = steer;
+          if (cockpit.visible) holdFirst();
+          else hold();
+        }
+      }
+      firstPerson(cockpit.visible);
+      if (gauges && cockpit.visible) {
+        const gear = [18, 34, 54, 80, 999].findIndex((top) => kmh < top);
+        const span = [18, 34, 54, 80, 150][gear];
+        gauges.set(kmh, 0.85 + (kmh / span) * 2.9 + (boosting ? 0.8 : 0), fuel);
       }
     },
   };
