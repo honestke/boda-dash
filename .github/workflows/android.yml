@@ -1,0 +1,83 @@
+name: Android app
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm test
+
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 21
+          cache: gradle
+      - run: npm ci
+      - run: npm run android
+      - name: Build the signed APK
+        env:
+          KEYSTORE_BASE64: ${{ secrets.BODA_KEYSTORE_BASE64 }}
+          BODA_KEYSTORE_PASSWORD: ${{ secrets.BODA_KEYSTORE_PASSWORD }}
+          BODA_KEYSTORE: ${{ runner.temp }}/boda.p12
+          BODA_VERSION_CODE: ${{ github.run_number }}
+        run: |
+          echo "$KEYSTORE_BASE64" | base64 -d > "$BODA_KEYSTORE"
+          cd android
+          bash ./gradlew assembleRelease --no-daemon
+          cp app/build/outputs/apk/release/app-release.apk "$GITHUB_WORKSPACE/boda-dash.apk"
+          rm "$BODA_KEYSTORE"
+      - name: Check the signature
+        run: |
+          tools=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          "$tools/apksigner" verify --verbose --print-certs boda-dash.apk
+          "$tools/aapt2" dump badging boda-dash.apk | head -5
+      - uses: actions/upload-artifact@v7
+        with:
+          name: boda-dash-apk
+          path: boda-dash.apk
+
+  smoke:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: boda-dash-apk
+      - name: Let the emulator use hardware acceleration
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          script: bash scripts/smoke-android.sh
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: smoke
+          path: smoke/

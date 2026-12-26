@@ -99,6 +99,10 @@ npm run build    # production build in dist/
 
 ## Android app
 
+**[Download the Android app (APK)](https://github.com/honestke/boda-dash/releases/latest/download/boda-dash.apk)**: open the link on an Android 8 or newer phone, then open the downloaded file and allow the install.
+
+The **Android app** workflow in GitHub Actions builds and signs the APK, then opens it on an emulator as a check.
+
 The Android project is in `android/`. To build it you need [Android Studio](https://developer.android.com/studio), which includes Java and the Android SDK.
 
 ```bash
