@@ -147,9 +147,9 @@ const renderer = new THREE.WebGLRenderer({ canvas, antialias: !high, powerPrefer
 renderer.setPixelRatio(Math.min(window.devicePixelRatio, high ? 2 : 1.25));
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-// AgX gives a filmic, photographic response: highlights roll off instead of clipping.
-renderer.toneMapping = THREE.AgXToneMapping;
-renderer.toneMappingExposure = 0.95;
+// ACES keeps strong sun and deep shadow punchy, with highlights that roll off.
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 0.85;
 
 const scene = new THREE.Scene();
 const camera = new THREE.PerspectiveCamera(58, 1, 0.1, 4000);

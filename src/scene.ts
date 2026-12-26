@@ -1,5 +1,4 @@
 import * as THREE from 'three';
-import { Sky } from 'three/addons/objects/Sky.js';
 import { HDRLoader } from 'three/addons/loaders/HDRLoader.js';
 import { mergeGeometries, mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js';
 import { makeRng, type Vec2 } from './logic';
@@ -41,6 +40,8 @@ import {
 } from './models';
 import { bikeInstruments, carInterior, type Gauges } from './cockpit';
 import { buildPerson, reach, type Person } from './people';
+import { Roadside } from './roadside';
+import { buildSky } from './sky';
 
 // ---------- Geometry builder ----------
 /** Collects flat triangles into one BufferGeometry. */
@@ -368,7 +369,8 @@ function tileGroup(group: THREE.Group): { tiles: Tile[]; props: PropTile[] } {
 
 const MABATI_TINTS = ['#b8b2a6', '#a9a399', '#9c6a4a', '#8a5a3c', '#7f9bb0', '#6f9a7c', '#c9c1b0', '#a3794f'];
 
-const PLASTER = ['#efe6d2', '#e9dfcc', '#d8cbb2', '#f2efe8', '#e4d6a8', '#d9b48f', '#c98f6b', '#cfd5d2', '#e8d9c0', '#f0e2c8'];
+const PLASTER = ['#efe6d2', '#e9dfcc', '#d8cbb2', '#f2efe8', '#e4d6a8', '#d9b48f', '#c98f6b', '#cfd5d2', '#e8d9c0', '#f0e2c8', '#e3b25a', '#8fb8ab', '#d98f70', '#a9bccf', '#c9d3a4'];
+const SPLASH = new THREE.Color(0.74, 0.6, 0.5);
 const CONCRETE = ['#e6e1d6', '#d7d2c8', '#cfc8b8', '#e9e4da', '#bdb8ae', '#d8cdb8'];
 const GLASS_TINTS = ['#9db8cf', '#8fb3ab', '#a7b4c2', '#c2a888', '#8aa0b8', '#b5c4cf'];
 const ROOF_TINTS = ['#a8a39a', '#b5afa4', '#8f8a82', '#bfb8ab', '#a0604a'];
@@ -390,6 +392,33 @@ function pbrMaterial(set: PBRSet, extra: THREE.MeshStandardMaterialParameters = 
     ...(lowTextures() ? { roughness: 0.9 } : { normalMap: set.normalMap, normalScale: new THREE.Vector2(normal, normal), roughnessMap: set.roughnessMap, roughness: 1 }),
     ...extra,
   });
+}
+
+/**
+ * Bare earth seen over a whole city: large patches of dust and scrub grass mixed over the soil
+ * photo by position, so it never looks like one repeated tile. `scrub` 0 gives trodden dust only.
+ */
+function earth(m: THREE.MeshStandardMaterial, scrub: number): THREE.MeshStandardMaterial {
+  m.onBeforeCompile = (s) => {
+    s.uniforms.scrub = { value: scrub };
+    s.vertexShader = s.vertexShader
+      .replace('#include <common>', '#include <common>\nvarying vec2 vGround;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvGround = (modelMatrix * vec4(position, 1.0)).xz;');
+    s.fragmentShader = s.fragmentShader
+      .replace('#include <common>', `#include <common>
+        varying vec2 vGround; uniform float scrub;
+        float gHash(vec2 p) { p = fract(p * vec2(0.1031, 0.1030)); p += dot(p, p.yx + 33.33); return fract((p.x + p.y) * p.y); }
+        float gNoise(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
+          return mix(mix(gHash(i), gHash(i + vec2(1, 0)), f.x), mix(gHash(i + vec2(0, 1)), gHash(i + vec2(1, 1)), f.x), f.y); }`)
+      .replace('#include <map_fragment>', `#include <map_fragment>
+        float gl = dot(diffuseColor.rgb, vec3(0.3, 0.59, 0.11));
+        float patchy = gNoise(vGround * 0.04) * 0.5 + gNoise(vGround * 0.17) * 0.32 + gNoise(vGround * 1.1) * 0.18;
+        vec3 dust = mix(vec3(0.31, 0.165, 0.095), vec3(0.35, 0.235, 0.15), gNoise(vGround * 0.09 + 40.0)) * (0.42 + gl * 2.8);
+        vec3 grassy = mix(vec3(0.15, 0.17, 0.05), vec3(0.25, 0.235, 0.09), gNoise(vGround * 0.3 + 9.0)) * (0.42 + gl * 2.8);
+        diffuseColor.rgb = mix(dust, grassy, scrub * smoothstep(0.32, 0.52, patchy));`);
+  };
+  m.customProgramCacheKey = () => 'earth';
+  return m;
 }
 
 /** Smooth, lumpy canopy made of several blobs. */
@@ -446,7 +475,7 @@ export function buildCity(world: World, quality: 'high' | 'low'): CityView {
 
   // Ground: red murram soil with scrub, beyond the mapped area.
   const soilSet = photo(repeat(soil(), span / 10), 'red_laterite_soil_stones', 5);
-  const ground = new THREE.Mesh(new THREE.PlaneGeometry(span, span), pbrMaterial(soilSet));
+  const ground = new THREE.Mesh(new THREE.PlaneGeometry(span, span), earth(pbrMaterial(soilSet), 0.9));
   ground.rotation.x = -Math.PI / 2;
   ground.position.set(cx, 0, cz);
   ground.receiveShadow = true;
@@ -474,6 +503,7 @@ export function buildCity(world: World, quality: 'high' | 'low'): CityView {
 
   const pave = new MeshBuilder();
   const road = new MeshBuilder();
+  const verge = new MeshBuilder();
   const paint = new MeshBuilder();
   const yellow = new MeshBuilder();
   const kerbs = new MeshBuilder();
@@ -488,6 +518,7 @@ export function buildCity(world: World, quality: 'high' | 'low'): CityView {
     // Paved footways in town; bare murram verges on side streets out in the estates.
     const estate = !e.major && Math.hypot(e.pts[0].x, e.pts[0].z) > 2500;
     if (!estate) ribbon(pave, e.pts, half + 3.2, 0.05, 0, 1, 1, true);
+    else ribbon(verge, e.pts, half + 1.5, 0.04, 0, 1, 1, true);
     ribbon(road, e.pts, half, 0.08, 0, 1, 1, true);
   }
   world.nodes.forEach((n, i) => {
@@ -560,6 +591,9 @@ export function buildCity(world: World, quality: 'high' | 'low'): CityView {
     return m;
   };
   const paveMesh = new THREE.Mesh(pave.build(), layered(-2, pbrMaterial(paveSet)));
+  const vergeMesh = new THREE.Mesh(verge.build(), layered(-1, earth(pbrMaterial(photo(repeat(soil(), 1 / 10), 'red_laterite_soil_stones', 5)), 0)));
+  vergeMesh.receiveShadow = true;
+  group.add(vergeMesh);
   const roadMesh = new THREE.Mesh(road.build(), layered(-4, pbrMaterial(roadSet, {}, 0.8)));
   // Paint sits on the asphalt, so it borrows the asphalt's bumps.
   const paintMat = layered(-6, new THREE.MeshStandardMaterial({ color: 0xdedbd2, roughness: 0.55, normalMap: roadSet.normalMap, normalScale: new THREE.Vector2(0.7, 0.7) }));
@@ -578,9 +612,9 @@ export function buildCity(world: World, quality: 'high' | 'low'): CityView {
   const tanks: THREE.Matrix4[] = [];
   const plant: THREE.Matrix4[] = [];
   const n = new THREE.Vector3();
-  const quad = (mb: MeshBuilder, a: Vec2, b: Vec2, y0: number, y1: number, nn: THREE.Vector3, u0: number, u1: number, v0: number, v1: number, c?: THREE.Color) => {
-    const i0 = mb.vertex(a.x, y0, a.z, nn.x, nn.y, nn.z, u0, v0, c);
-    const i1 = mb.vertex(b.x, y0, b.z, nn.x, nn.y, nn.z, u1, v0, c);
+  const quad = (mb: MeshBuilder, a: Vec2, b: Vec2, y0: number, y1: number, nn: THREE.Vector3, u0: number, u1: number, v0: number, v1: number, c?: THREE.Color, foot = c) => {
+    const i0 = mb.vertex(a.x, y0, a.z, nn.x, nn.y, nn.z, u0, v0, foot);
+    const i1 = mb.vertex(b.x, y0, b.z, nn.x, nn.y, nn.z, u1, v0, foot);
     const i2 = mb.vertex(b.x, y1, b.z, nn.x, nn.y, nn.z, u1, v1, c);
     const i3 = mb.vertex(a.x, y1, a.z, nn.x, nn.y, nn.z, u0, v1, c);
     mb.tri(i0, i1, i2, nn);
@@ -607,7 +641,7 @@ export function buildCity(world: World, quality: 'high' | 'low'): CityView {
         const len = Math.hypot(c.x - a.x, c.z - a.z);
         if (len < 0.05) continue;
         n.set((c.z - a.z) / len, 0, -(c.x - a.x) / len);
-        quad(shackWalls, a, c, 0, b.h, n, run, run + len, 0, b.h, tint);
+        quad(shackWalls, a, c, 0, b.h, n, run, run + len, 0, b.h, tint, tint.clone().multiply(SPLASH));
         run += len;
       }
       const mx = pts.reduce((s, p) => s + p.x, 0) / pts.length;
@@ -639,6 +673,7 @@ export function buildCity(world: World, quality: 'high' | 'low'): CityView {
     const palette = kind === 'curtain' ? GLASS_TINTS : kind === 'punched' ? PLASTER : CONCRETE;
     const tint = kind === 'punched' ? safeColour(b.colour, palette[Math.floor(rng() * palette.length)]) : new THREE.Color(palette[Math.floor(rng() * palette.length)]);
     const mb = walls[kind];
+    const foot = tint.clone().multiply(SPLASH); // red dust thrown up by the rain
     const hasShops = b.h >= 7 && kind !== 'curtain';
     const parapet = kind === 'curtain' ? 0.4 : 0.8;
     const top = b.h + parapet;
@@ -683,7 +718,7 @@ export function buildCity(world: World, quality: 'high' | 'low'): CityView {
           canopies.tri(b0, b2, b3, DOWN);
         }
       }
-      quad(mb, a, c, base, top, n, u0, u1, base, top, tint);
+      quad(mb, a, c, base, top, n, u0, u1, base, top, tint, base ? tint : foot);
       // Inside face of the parapet, seen from above.
       const inward = n.clone().negate();
       quad(roofs, c, a, b.h, top, inward, 0, len, 0, parapet, tint.clone().multiplyScalar(0.8));
@@ -739,8 +774,8 @@ export function buildCity(world: World, quality: 'high' | 'low'): CityView {
   group.add(shopMesh, canopyMesh, roofMesh);
   if (shackWalls.pos.length) {
     const wallSet = photo(repeat(roof(9), 1 / 2), 'rusty_corrugated_iron', 1);
-    const shackWallMesh = new THREE.Mesh(shackWalls.build(), pbrMaterial(wallSet, { vertexColors: true, metalness: 0.35, side: THREE.DoubleSide }));
-    const shackRoofMesh = new THREE.Mesh(shackRoofs.build(), pbrMaterial(mabati, { vertexColors: true, metalness: 0.45 }));
+    const shackWallMesh = new THREE.Mesh(shackWalls.build(), pbrMaterial(wallSet, { vertexColors: true, metalness: 0.1, side: THREE.DoubleSide }));
+    const shackRoofMesh = new THREE.Mesh(shackRoofs.build(), pbrMaterial(mabati, { vertexColors: true, metalness: 0.15 }));
     shackWallMesh.castShadow = shackWallMesh.receiveShadow = shackRoofMesh.castShadow = shackRoofMesh.receiveShadow = true;
     group.add(shackWallMesh, shackRoofMesh);
   }
@@ -806,6 +841,53 @@ export function buildCity(world: World, quality: 'high' | 'low'): CityView {
       // Roads cross parks (Uhuru Park, the Haile Selassie exit): keep trees off them.
       if (pointInPolygon(p, park) && roadClearance(world, p) > 1.5) trees.push(new THREE.Vector3(p.x, 0, p.z));
     }
+  }
+
+  // Wooden power poles with sagging wires along the smaller streets.
+  const powerPoles: THREE.Matrix4[] = [];
+  const wires = new MeshBuilder();
+  for (const e of world.edges) {
+    if (e.major || e.kind === 'service' || e.length < 60 || rng() > 0.6) continue;
+    const side = rng() < 0.5 ? 1 : -1;
+    let prev: { x: number; z: number; heading: number } | null = null;
+    for (let s = 14; s < e.length - 10; s += 38) {
+      const p = pointAt(e, s, side * (e.width / 2 + 1.9));
+      if (blocked(p) || roadClearance(world, p) < 1) {
+        prev = null;
+        continue;
+      }
+      powerPoles.push(new THREE.Matrix4().compose(new THREE.Vector3(p.x, 0, p.z), q.setFromAxisAngle(UP, p.heading), new THREE.Vector3(1, 1, 1)));
+      if (prev) {
+        for (const arm of [-0.55, 0.55]) {
+          const ax = prev.x + Math.cos(prev.heading) * arm, az = prev.z - Math.sin(prev.heading) * arm;
+          const bx = p.x + Math.cos(p.heading) * arm, bz = p.z - Math.sin(p.heading) * arm;
+          let a0 = 0, a1 = 0;
+          for (let k = 0; k <= 5; k++) {
+            const t = k / 5;
+            const y = 7.35 - 4 * 0.8 * t * (1 - t);
+            const b0 = wires.vertex(ax + (bx - ax) * t, y, az + (bz - az) * t, 0, 1, 0, 0, 0);
+            const b1 = wires.vertex(ax + (bx - ax) * t, y + 0.035, az + (bz - az) * t, 0, 1, 0, 0, 0);
+            if (k) {
+              wires.tri(a0, b0, b1, UP);
+              wires.tri(a0, b1, a1, UP);
+            }
+            a0 = b0;
+            a1 = b1;
+          }
+        }
+      }
+      prev = p;
+    }
+  }
+  if (powerPoles.length) {
+    const poleShape = mergeGeometries([new THREE.CylinderGeometry(0.09, 0.14, 7.8, 6).translate(0, 3.9, 0), new THREE.BoxGeometry(1.5, 0.12, 0.12).translate(0, 7.25, 0)])!;
+    const power = new THREE.InstancedMesh(poleShape, new THREE.MeshLambertMaterial({ color: 0x4a3a2c }), powerPoles.length);
+    powerPoles.forEach((m, i) => power.setMatrixAt(i, m));
+    power.castShadow = true;
+    power.userData.prop = true;
+    power.userData.far = new THREE.CylinderGeometry(0.1, 0.13, 7.8, 3, 1, true).translate(0, 3.9, 0);
+    group.add(power);
+    if (wires.pos.length) group.add(new THREE.Mesh(wires.build(), new THREE.MeshBasicMaterial({ color: 0x17181a, side: THREE.DoubleSide })));
   }
 
   // Lamp posts: tapered pole, curved arm and a flat LED head.
@@ -901,6 +983,8 @@ export function buildCity(world: World, quality: 'high' | 'low'): CityView {
 
   ground.userData.whole = true;
   const { tiles, props } = tileGroup(group);
+  const roadside = new Roadside(world, high);
+  group.add(roadside.group);
   const viewRange = high ? 1500 : VIEW_LOW;
   const fullRange = high ? 170 : 75; // trees and lamps at full detail
   const simpleRange = high ? 800 : 380;
@@ -909,6 +993,7 @@ export function buildCity(world: World, quality: 'high' | 'low'): CityView {
   return {
     group,
     update(focus) {
+      roadside.update(focus);
       if (Math.hypot(focus.x - lastX, focus.z - lastZ) < 8) return;
       lastX = focus.x;
       lastZ = focus.z;
@@ -978,13 +1063,7 @@ function envSkyMaterial(): THREE.ShaderMaterial {
 }
 
 export function createEnvironment(scene: THREE.Scene, renderer: THREE.WebGLRenderer, quality: 'high' | 'low' = 'high'): Environment {
-  const sky = new Sky();
-  sky.scale.setScalar(5000);
-  const u = sky.material.uniforms;
-  u.turbidity.value = 2.5;
-  u.rayleigh.value = 1.2;
-  u.mieCoefficient.value = 0.004;
-  u.mieDirectionalG.value = 0.8;
+  const { mesh: sky, uniforms: u } = buildSky();
   scene.add(sky);
 
   const envScene = new THREE.Scene();
@@ -1003,7 +1082,7 @@ export function createEnvironment(scene: THREE.Scene, renderer: THREE.WebGLRende
   const background = new THREE.Color();
   scene.background = background;
 
-  const hemi = new THREE.HemisphereLight(0xdfe9f5, 0x5a4a3a, 0.3);
+  const hemi = new THREE.HemisphereLight(0xcfe0f5, 0x8a6a50, 0.3);
   const sun = new THREE.DirectionalLight(0xfff1dc, 3);
   const high = quality === 'high';
   sun.castShadow = true;
@@ -1046,8 +1125,6 @@ export function createEnvironment(scene: THREE.Scene, renderer: THREE.WebGLRende
       // Sun height follows daylight; it sets in the west (+x is east on the map).
       const elevation = THREE.MathUtils.lerp(-0.25, 1.15, d);
       sunDir.set(-Math.cos(elevation) * 0.8, Math.sin(elevation), 0.45).normalize();
-      u.sunPosition.value.copy(sunDir).multiplyScalar(450000);
-      u.time.value = time;
       const night = 1 - THREE.MathUtils.smoothstep(d, 0.2, 0.55);
 
       if (d > 0.5) fogColour.copy(DUSK_FOG).lerp(DAY_FOG, (d - 0.5) * 2);
@@ -1055,13 +1132,22 @@ export function createEnvironment(scene: THREE.Scene, renderer: THREE.WebGLRende
       (scene.fog as THREE.Fog).color.copy(fogColour);
       background.copy(fogColour);
 
-      warm.setHSL(0.08, 0.75, 0.6 + d * 0.32);
+      const noon = THREE.MathUtils.smoothstep(d, 0.35, 0.8);
+      const dusky = THREE.MathUtils.smoothstep(d, 0.12, 0.5);
+      u.sunDir.value.copy(sunDir);
+      u.drift.value = time * 0.004;
+      u.horizon.value.copy(fogColour);
+      u.zenith.value.set(0x050a1c).lerp(tmp.set(0x3a4f86), Math.min(1, d * 2)).lerp(tmp.set(0x1f5fb4), noon);
+      u.cloud.value.set(0x10131f).lerp(tmp.set(0xf0a878), dusky).lerp(tmp.set(0xffffff), noon);
+      u.shade.value.set(0x080a13).lerp(tmp.set(0x8a6a78), dusky).lerp(tmp.set(0xa9b8cc), noon);
+      u.sunColour.value.setHSL(0.09, 0.9, 0.62).multiplyScalar(Math.min(1, d * 3));
+
+      warm.setHSL(0.085, 0.9, 0.6 + d * 0.27);
       sun.color.copy(warm).lerp(moon, night);
-      sun.intensity = 0.2 + 3 * d;
-      hemi.intensity = 0.15 + 0.2 * d;
+      sun.intensity = 0.2 + 3.7 * d;
+      hemi.intensity = 0.3 + 1.05 * d; // light bounced from sky and ground keeps shaded sides readable
       starMat.opacity = Math.max(0, 1 - d * 2.5);
       stars.position.copy(focus);
-      sky.visible = d > 0.04;
 
       // Shadows follow the player, snapped to whole texels so edges do not shimmer.
       const light = night > 0.5 ? sunDir.clone().setY(Math.abs(sunDir.y) + 0.6).normalize() : sunDir;
@@ -1598,8 +1684,12 @@ export function buildHomeSign(house: { pts: Vec2[] }, door: Vec2): THREE.Group {
   x.fillText('Home · Mathare', 256, 160);
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
-  const board = new THREE.Mesh(new THREE.PlaneGeometry(1.6, 0.6), new THREE.MeshStandardMaterial({ map: tex, roughness: 0.8, side: THREE.DoubleSide }));
+  const board = new THREE.Mesh(new THREE.PlaneGeometry(1.6, 0.6), new THREE.MeshStandardMaterial({ map: tex, roughness: 0.8 }));
   board.position.y = 2.1;
+  const back = new THREE.Mesh(board.geometry, new THREE.MeshStandardMaterial({ color: 0x6f6a62, roughness: 0.9 }));
+  back.position.set(0, 2.1, -0.01);
+  back.rotation.y = Math.PI;
+  g.add(back);
   const wood = new THREE.MeshStandardMaterial({ color: 0x5a3c22, roughness: 0.9 });
   for (const dx of [-0.7, 0.7]) {
     const post = new THREE.Mesh(new THREE.BoxGeometry(0.08, 2.4, 0.08), wood);

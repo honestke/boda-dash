@@ -292,7 +292,7 @@ body {
 .notice {
   position: absolute;
   top: calc(12px + var(--safe-top));
-  right: calc(12px + var(--safe-right));
+  right: calc(92px + var(--safe-right)); /* clear of the round buttons */
   max-width: 300px;
   background: rgba(255, 248, 238, 0.97);
   border-radius: 14px;
